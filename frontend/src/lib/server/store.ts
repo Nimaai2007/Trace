@@ -157,6 +157,46 @@ function addEdgeUnique(store: TraceStore, edge: Omit<GraphEdgeRecord, 'id'>) {
   }
 }
 
+function deadlineHours(value: number | null, unit: string | null): number | null {
+  if (value === null || !unit) return null
+  const normalized = unit.toLowerCase().replace(/s$/, '')
+  if (normalized === 'hour') return value
+  if (normalized === 'day') return value * 24
+  if (normalized === 'week') return value * 24 * 7
+  if (normalized === 'month') return value * 24 * 30
+  return value
+}
+
+export function classifyFindingSeverity(
+  mismatchKind: string,
+  leftText: string,
+  rightText: string,
+  leftValue: number | null = null,
+  leftUnit: string | null = null,
+  rightValue: number | null = null,
+  rightUnit: string | null = null,
+  overlap = 0,
+): string {
+  const combined = `${leftText} ${rightText}`.toLowerCase()
+  const isIncident = /\b(incident|breach|security event|notify|notification)\b/.test(combined)
+  const isRetention = /\b(retain|retention|logs?|delete|disposal|preserve)\b/.test(combined)
+
+  if (mismatchKind === 'deadline') {
+    const lHrs = deadlineHours(leftValue, leftUnit)
+    const rHrs = deadlineHours(rightValue, rightUnit)
+    const ratio = lHrs && rHrs ? Math.max(lHrs, rHrs) / Math.max(1e-6, Math.min(lHrs, rHrs)) : 1
+    if (isIncident && ratio >= 2) return 'CRITICAL'
+    if (isIncident) return 'HIGH'
+    if (isRetention && ratio >= 1.5) return 'HIGH'
+    if (ratio >= 2 && overlap >= 0.35) return 'HIGH'
+    return 'MEDIUM'
+  }
+  if (mismatchKind === 'numeric commitment') {
+    return overlap >= 0.25 ? 'MEDIUM' : 'REVIEW'
+  }
+  return 'REVIEW'
+}
+
 export function runCrossDocumentAnalysis(store: TraceStore, currentDoc: DocumentRecord) {
   const newObls = store.obligations.filter(o => o.document_id === currentDoc.id)
   const docMap = new Map(store.documents.map(d => [d.id, d]))
@@ -215,13 +255,23 @@ export function runCrossDocumentAnalysis(store: TraceStore, currentDoc: Document
       if (mismatchKind) {
         const newValue = differentDeadline ? (newObl.deadline_text ?? '') : (newPct?.[0] ?? '')
         const oldValue = differentDeadline ? (oldObl.deadline_text ?? '') : (oldPct?.[0] ?? '')
+        const severity = classifyFindingSeverity(
+          mismatchKind,
+          newObl.source_text,
+          oldObl.source_text,
+          newObl.deadline_value,
+          newObl.deadline_unit,
+          oldObl.deadline_value,
+          oldObl.deadline_unit,
+          overlap,
+        )
         const title = `Potential ${mismatchKind} inconsistency: ${newValue} vs ${oldValue}`
         const exists = store.findings.some(f => f.title === title && f.document_ids.includes(currentDoc.id))
         if (!exists) {
           store.findings.push({
             id: crypto.randomUUID(),
             finding_type: 'POTENTIAL_INCONSISTENCY',
-            severity: 'REVIEW',
+            severity,
             title,
             description:
               'Related provisions contain different time limits or numeric commitments. This is a candidate for human review; party roles, scope, trigger definitions, precedence and exceptions have not been resolved.',

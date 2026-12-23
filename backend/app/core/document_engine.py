@@ -19,11 +19,17 @@ def extract_document(data: bytes, filename: str) -> tuple[str, int]:
             page_text = page.get_text("text") or ""
             if len(page_text.strip()) < 25:
                 try:
-                    import pytesseract
-                    from PIL import Image
-                    from io import BytesIO
                     pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
-                    page_text = pytesseract.image_to_string(Image.open(BytesIO(pix.tobytes("png"))))
+                    png_bytes = pix.tobytes("png")
+                    from app.core.aws import extract_scanned_page_text
+                    ocr_text = extract_scanned_page_text(png_bytes)
+                    if ocr_text:
+                        page_text = ocr_text
+                    else:
+                        import pytesseract
+                        from PIL import Image
+                        from io import BytesIO
+                        page_text = pytesseract.image_to_string(Image.open(BytesIO(png_bytes)))
                 except Exception:
                     pass
             pages.append(f"\n[PAGE:{i + 1}]\n{page_text.strip()}")

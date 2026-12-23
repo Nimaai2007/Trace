@@ -86,12 +86,61 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
 
   if (route === '/system/status' && method === 'GET') {
     const hasLlm = Boolean((process.env.LLM_API_KEY || '').trim())
+    const useBedrock = process.env.USE_BEDROCK === 'true'
+    const hasS3 = Boolean((process.env.S3_BUCKET || '').trim())
+    const hasSqs = Boolean((process.env.SQS_QUEUE_URL || '').trim())
+    const useTextract = process.env.USE_TEXTRACT === 'true'
+    const hasSns = Boolean((process.env.SNS_TOPIC_ARN || '').trim())
+    const hasSecrets = Boolean((process.env.AWS_SECRETS_MANAGER_SECRET_ID || '').trim())
+    const enablePgvector = process.env.ENABLE_PGVECTOR === 'true'
     return Response.json({
-      database: 'in-memory',
+      database: enablePgvector ? 'rds-pgvector' : 'in-memory',
       graph: 'in-memory-mirror',
-      llm: hasLlm ? 'configured' : 'offline-evidence-mode',
-      external_ai_enabled: hasLlm,
+      storage: hasS3 ? 's3' : 'in-memory',
+      queue: hasSqs ? 'sqs' : 'inline-local',
+      ocr: useTextract ? 'textract-with-tesseract-fallback' : 'text-only-preview',
+      embeddings: useBedrock ? process.env.BEDROCK_EMBEDDING_MODEL_ID || 'amazon.titan-embed-text-v2:0' : 'bm25-only',
+      alerts: hasSns ? 'sns' : 'disabled',
+      secrets: hasSecrets ? 'aws-secrets-manager' : 'env',
+      llm: useBedrock ? `bedrock:${process.env.BEDROCK_MODEL_ID || 'amazon.nova-lite-v1:0'}` : hasLlm ? 'configured' : 'offline-evidence-mode',
+      external_ai_enabled: hasLlm || useBedrock,
     })
+  }
+
+  if (route === '/documents/upload/init' && method === 'POST') {
+    const body = (await request.json().catch(() => null)) as { filename?: string; content_type?: string; size_bytes?: number; sha256?: string } | null
+    const filename = path.basename(body?.filename || '')
+    const ext = path.extname(filename).toLowerCase()
+    if (!filename || !SUPPORTED_EXTENSIONS.has(ext)) {
+      return Response.json({ detail: `Unsupported format for ${filename || 'file'}. Use PDF, DOCX, TXT, MD or HTML.` }, { status: 415 })
+    }
+    if (body?.size_bytes && body.size_bytes > MAX_UPLOAD_MB * 1024 * 1024) {
+      return Response.json({ detail: `${filename} exceeds the ${MAX_UPLOAD_MB} MB limit` }, { status: 413 })
+    }
+    if (body?.sha256) {
+      const existing = store.documents.find(d => d.sha256 === body.sha256)
+      if (existing) {
+        return Response.json({ duplicate: true, document_id: existing.id, filename: existing.filename, status: existing.status })
+      }
+    }
+    const documentId = crypto.randomUUID()
+    return Response.json({
+      duplicate: false,
+      document_id: documentId,
+      filename,
+      mode: 'direct-api-upload',
+      key: `${documentId}_${filename}`,
+      upload_url: null,
+      expires_in: Number(process.env.S3_PRESIGN_EXPIRES_SECONDS || '900'),
+      headers: { 'Content-Type': body?.content_type || 'application/octet-stream' },
+    })
+  }
+
+  if (route === '/documents/upload/complete' && method === 'POST') {
+    return Response.json(
+      { detail: 'Presigned S3 upload completion requires the Python backend configured with S3_BUCKET.' },
+      { status: 501 },
+    )
   }
 
   if (route === '/dashboard/overview' && method === 'GET') {
