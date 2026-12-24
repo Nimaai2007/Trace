@@ -116,17 +116,6 @@ export default function Documents() {
     }
   }
 
-  async function remove(id: string) {
-    if (!confirm('Delete this document and its extracted records?')) return
-    try {
-      await api.removeDocument(id)
-      await loadDocuments()
-      if (filter === 'affected-contracts') await loadFindings()
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Unable to delete document')
-    }
-  }
-
   function exportCsv() {
     if (!data) return
     const header = ['Name', 'File name', 'Type', 'Status', 'Pages', 'Added']

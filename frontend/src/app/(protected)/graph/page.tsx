@@ -66,12 +66,13 @@ export default function GraphPage() {
     && (!query || `${node.label} ${node.type}`.toLowerCase().includes(query)),
   ), [allNodes, query, typeFilter])
   const visibleIds = useMemo(() => new Set(visibleNodes.map(node => node.id)), [visibleNodes])
-  const edges = (graph?.edges ?? []).filter(edge => visibleIds.has(edge.source) && visibleIds.has(edge.target))
+  const edges = useMemo(
+    () => (graph?.edges ?? []).filter(edge => visibleIds.has(edge.source) && visibleIds.has(edge.target)),
+    [graph, visibleIds],
+  )
   const { width: canvasWidth, height: canvasHeight, positions } = useMemo(
     () => layoutGraph(visibleNodes, edges),
-    // Edges follow from the visible nodes, so these two inputs are enough.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [graph, visibleNodes],
+    [visibleNodes, edges],
   )
   const activeId = hoveredNodeId ?? focusedNodeId ?? selected?.id ?? null
   const neighbourIds = useMemo(() => {

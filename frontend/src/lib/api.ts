@@ -13,30 +13,6 @@ export interface LoginResponse {
   user: UserProfile
 }
 
-export interface DashboardOverview {
-  kpis: {
-    total_documents: number
-    total_provisions: number
-    open_findings: number
-    review_required: number
-    total_deadlines: number
-  }
-  recent_documents: Array<{
-    id: string
-    title: string
-    filename: string
-    status: string
-    created_at: string
-  }>
-  recent_findings: Array<{
-    id: string
-    title: string
-    severity: string
-    status: string
-    finding_type: string
-  }>
-}
-
 export interface DocumentListItem {
   id: string
   filename: string
@@ -182,6 +158,7 @@ export interface GraphResponse {
 
 export interface CopilotCitation {
   source_id: string
+  document_id?: string | null
   document: string
   filename: string
   section: string
@@ -225,7 +202,6 @@ export const api = {
   request,
   login: (email: string, password: string) => request<LoginResponse>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
   me: () => request<UserProfile>('/auth/me'),
-  dashboard: () => request<DashboardOverview>('/dashboard/overview'),
   documents: () => request<DocumentListResponse>('/documents'),
   document: (id: string) => request<DocumentDetail>(`/documents/${id}`),
   upload: (files: File[]) => { const form = new FormData(); files.forEach(f => form.append('files', f)); return request<UploadResponse>('/documents/upload', { method: 'POST', body: form }) },

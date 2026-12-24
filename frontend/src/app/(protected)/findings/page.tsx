@@ -143,7 +143,7 @@ export default function Findings() {
     <div className="stagger space-y-6">
       <PageHeader
         title="Findings"
-        description={conflictsOnly ? 'Open conflict records linked from Overview.' : 'Potential inconsistencies and issues identified in source documents.'}
+        description={conflictsOnly ? 'Open conflict records across indexed documents.' : 'Potential inconsistencies and issues identified in source documents.'}
       />
 
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -187,7 +187,7 @@ export default function Findings() {
 
       {error && <ErrorState message={error} onRetry={() => void load()} />}
       {loading ? <Skeleton /> : error ? null : visibleRows.length === 0 ? (
-        <EmptyState title="No findings match this filter" description="Try another severity or clear the Overview filter." />
+        <EmptyState title="No findings match this filter" description="Try another severity or clear the active filter." />
       ) : view === 'list' ? (
         <DataTable
           rows={visibleRows}

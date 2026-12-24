@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { CalendarClock, CalendarDays, CalendarRange, Search } from 'lucide-react'
 import { api, type Deadline, type DeadlinesResponse } from '@/lib/api'
-import { DataTable, EmptyState, ErrorState, PageHeader, SegmentedToggle, Skeleton, StatCard, StatusBadge, type DataTableColumn } from '@/components/ui/shared'
+import { DataTable, EmptyState, ErrorState, PageHeader, SegmentedToggle, Skeleton, StatCard, type DataTableColumn } from '@/components/ui/shared'
 import { formatComplianceDate, getDeadlineBucket, getDaysUntil, getToday, sortDeadlinesByDate } from '@/lib/utils'
 
 function sourceLabel(deadline: Deadline) {
@@ -38,7 +38,8 @@ export default function Obligations() {
   const [search, setSearch] = useState('')
   const searchParams = useSearchParams()
   const dueFilter = searchParams.get('due')
-  const today = getToday()
+  const todayKey = getToday().getTime()
+  const today = useMemo(() => new Date(todayKey), [todayKey])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -170,8 +171,8 @@ export default function Obligations() {
                 )}
                 <span aria-hidden="true" className={`pop absolute left-0 top-1.5 h-[15px] w-[15px] rounded-full border-[3px] md:left-[170px] ${tone.dot}`} style={{ animationDelay: delay }} />
                 <div className="md:pr-12 md:text-right">
-                  <time dateTime={item.deadline_date ?? undefined} className="font-display text-xl">{dueLabel(item, today)}</time>
-                  {item.deadline_date && <div className={`text-sm font-medium ${tone.text}`}>{relativeDue(item.deadline_date, today)}</div>}
+                  <time dateTime={item.deadline_date ?? undefined} suppressHydrationWarning className="font-display text-xl">{dueLabel(item, today)}</time>
+                  {item.deadline_date && <div suppressHydrationWarning className={`text-sm font-medium ${tone.text}`}>{relativeDue(item.deadline_date, today)}</div>}
                 </div>
                 <article className="panel animate-rise mt-3 min-w-0 p-5 transition-colors hover:border-control md:ml-8 md:mt-0" style={{ animationDelay: delay }}>
                   <h3 className="font-semibold">{item.action}</h3>

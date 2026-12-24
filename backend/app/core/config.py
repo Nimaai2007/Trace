@@ -1,11 +1,10 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pathlib import Path
 
 class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+psycopg://trace:trace_local_password@postgres:5432/trace"
     SECRET_KEY: str = "CHANGE_ME_TO_A_LONG_RANDOM_SECRET_BEFORE_DEPLOYMENT"
     ACCESS_TOKEN_MINUTES: int = 720
-    ADMIN_EMAIL: str = "admin@trace.local"
+    ADMIN_EMAIL: str = "admin@trace.com"
     ADMIN_PASSWORD: str = "ChangeThisPassword123!"
     ADMIN_NAME: str = "TRACE Administrator"
     UPLOAD_DIR: str = "/data/uploads"

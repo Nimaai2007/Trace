@@ -85,15 +85,19 @@ export default function Copilot() {
         return
       }
 
-      const list = await api.documents()
-      const sourceDocument = list.items.find(document =>
-        document.filename === citation.filename && document.title === citation.document,
-      )
-      if (!sourceDocument) {
-        throw new Error(`The cited document "${citation.filename}" is not available in the document library.`)
+      let sourceDocumentId = citation.document_id ?? null
+      if (!sourceDocumentId) {
+        const list = await api.documents()
+        const sourceDocument = list.items.find(document =>
+          document.filename === citation.filename && document.title === citation.document,
+        )
+        if (!sourceDocument) {
+          throw new Error(`The cited document "${citation.filename}" is not available in the document library.`)
+        }
+        sourceDocumentId = sourceDocument.id
       }
 
-      const detail = await api.document(sourceDocument.id)
+      const detail = await api.document(sourceDocumentId)
       const excerpt = citation.excerpt.trim()
       const matchingClause = detail.clauses.find(clause => {
         const sectionMatches = clause.reference === citation.section || clause.heading === citation.section
@@ -105,7 +109,7 @@ export default function Copilot() {
         return sectionMatches && (citation.page === null || clause.page === citation.page)
       })
 
-      router.push(`/documents/${sourceDocument.id}${matchingClause ? `#${matchingClause.id}` : '#source-text'}`)
+      router.push(`/documents/${sourceDocumentId}${matchingClause ? `#${matchingClause.id}` : '#source-text'}`)
     } catch (cause) {
       setCitationError(cause instanceof Error ? cause.message : 'Unable to open citation source')
     } finally {

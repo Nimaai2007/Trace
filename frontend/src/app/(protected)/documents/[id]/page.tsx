@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
-import { useParams } from 'next/navigation'
-import { ArrowLeft } from 'lucide-react'
+import { useParams, useRouter } from 'next/navigation'
+import { ArrowLeft, Trash2 } from 'lucide-react'
 import { api, type DocumentDetail } from '@/lib/api'
 import { EmptyState, ErrorState, PageHeader, Skeleton, StatusBadge, Tabs } from '@/components/ui/shared'
 import { humanize } from '@/lib/utils'
@@ -18,10 +18,26 @@ function processingLabel(status: string) {
 
 export default function DocumentDetailPage() {
   const { id } = useParams<{ id: string }>()
+  const router = useRouter()
   const [document, setDocument] = useState<DocumentDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [activeTab, setActiveTab] = useState('summary')
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+
+  async function handleDelete() {
+    setDeleting(true)
+    setError('')
+    try {
+      await api.removeDocument(id)
+      router.replace('/documents')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to delete document')
+      setDeleting(false)
+      setConfirmDelete(false)
+    }
+  }
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -66,7 +82,25 @@ export default function DocumentDetailPage() {
       <Link href="/documents" className="group inline-flex items-center gap-2 rounded text-sm font-medium text-secondary hover:text-ink">
         <ArrowLeft size={16} aria-hidden="true" className="transition-transform duration-300 group-hover:-translate-x-1" />Documents
       </Link>
-      <PageHeader title={document.title} description={document.filename} />
+      <PageHeader
+        title={document.title}
+        description={document.filename}
+        action={confirmDelete ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm text-critical">Delete document and extracted records?</span>
+            <button type="button" disabled={deleting} onClick={() => void handleDelete()} className="btn bg-critical text-porcelain hover:opacity-90">
+              {deleting ? 'Deleting…' : 'Confirm delete'}
+            </button>
+            <button type="button" disabled={deleting} onClick={() => setConfirmDelete(false)} className="btn btn-ghost">
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button type="button" onClick={() => setConfirmDelete(true)} className="btn btn-ghost text-critical hover:bg-critical-surface">
+            <Trash2 size={16} aria-hidden="true" />Delete
+          </button>
+        )}
+      />
       <div className="flex flex-wrap items-center gap-3">
         <span className="rounded-full bg-stone px-3 py-1 text-xs font-semibold">{humanize(document.document_type)}</span>
         {status !== 'Ready' && <StatusBadge status={status} />}

@@ -90,6 +90,7 @@ export interface ChatMessageRecord {
   content: string
   citations: Array<{
     source_id: string
+    document_id?: string | null
     document: string
     filename: string
     section: string
@@ -196,12 +197,16 @@ export function runCrossDocumentAnalysis(store: TraceStore, currentDoc: Document
         recipientsCompatible = false
       }
 
+      const toHours = (value: number | null, unit: string | null): number | null => {
+        if (value === null || !unit) return null
+        return unit === 'hour' ? value : value * 24
+      }
+      const newHours = toHours(newObl.deadline_value, newObl.deadline_unit)
+      const oldHours = toHours(oldObl.deadline_value, oldObl.deadline_unit)
       const differentDeadline = Boolean(
         newObl.deadline_text &&
           oldObl.deadline_text &&
-          (newObl.deadline_value !== oldObl.deadline_value ||
-            newObl.deadline_unit !== oldObl.deadline_unit ||
-            newObl.deadline_date !== oldObl.deadline_date) &&
+          (newHours !== oldHours || newObl.deadline_date !== oldObl.deadline_date) &&
           sameAction &&
           recipientsCompatible &&
           overlap >= 0.28,

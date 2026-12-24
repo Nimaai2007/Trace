@@ -1,5 +1,5 @@
 import { redirect } from 'next/navigation'
 
-export default function LegacyDeadlinesRoute() {
+export default function RootRedirect() {
   redirect('/obligations')
 }

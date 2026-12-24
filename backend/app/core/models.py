@@ -1,8 +1,12 @@
-from datetime import datetime, date
-from sqlalchemy import String, Text, DateTime, Date, Integer, Float, Boolean, ForeignKey, JSON, UniqueConstraint, Index
+from datetime import datetime, timezone
+from sqlalchemy import String, Text, DateTime, Integer, Float, Boolean, ForeignKey, JSON, UniqueConstraint, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.db import Base
 import uuid
+
+
+def utcnow_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 class User(Base):
     __tablename__ = "trace_users"
@@ -12,7 +16,7 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(String(40), default="ADMIN")
     active: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow_naive)
 
 class Document(Base):
     __tablename__ = "trace_documents"
@@ -27,11 +31,11 @@ class Document(Base):
     status: Mapped[str] = mapped_column(String(40), default="PROCESSING")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow_naive)
     processed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    clauses = relationship("Clause", back_populates="document", cascade="all, delete-orphan")
-    chunks = relationship("Chunk", back_populates="document", cascade="all, delete-orphan")
-    obligations = relationship("Obligation", back_populates="document", cascade="all, delete-orphan")
+    clauses = relationship("Clause", back_populates="document", cascade="all, delete-orphan", order_by="Clause.ordinal")
+    chunks = relationship("Chunk", back_populates="document", cascade="all, delete-orphan", order_by="Chunk.ordinal")
+    obligations = relationship("Obligation", back_populates="document", cascade="all, delete-orphan", order_by="Obligation.created_at")
 
 class Clause(Base):
     __tablename__ = "trace_clauses"
@@ -79,7 +83,7 @@ class Obligation(Base):
     source_text: Mapped[str] = mapped_column(Text)
     confidence: Mapped[float] = mapped_column(Float, default=0.5)
     review_required: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow_naive)
     document = relationship("Document", back_populates="obligations")
 
 class Finding(Base):
@@ -93,7 +97,7 @@ class Finding(Base):
     evidence: Mapped[list] = mapped_column(JSON, default=list)
     status: Mapped[str] = mapped_column(String(30), default="OPEN")
     confidence: Mapped[float] = mapped_column(Float, default=0.5)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow_naive)
 
 class GraphEdge(Base):
     __tablename__ = "trace_graph_edges"
@@ -115,6 +119,6 @@ class ChatMessage(Base):
     role: Mapped[str] = mapped_column(String(20))
     content: Mapped[str] = mapped_column(Text)
     citations: Mapped[list] = mapped_column(JSON, default=list)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow_naive)
 
 Index("ix_trace_chunks_document_ordinal", Chunk.document_id, Chunk.ordinal)

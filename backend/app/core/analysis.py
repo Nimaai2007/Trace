@@ -163,7 +163,14 @@ def cross_document_analysis(db: Session, current_doc: Document):
                 recipients_compatible = bool(nr & or_) and len(nr & or_) / max(1, len(nr | or_)) >= 0.35
             elif new.recipient or old.recipient:
                 recipients_compatible = False
-            different_deadline = bool(new.deadline_text and old.deadline_text and (new.deadline_value != old.deadline_value or new.deadline_unit != old.deadline_unit or new.deadline_date != old.deadline_date) and same_action and recipients_compatible and overlap >= 0.28)
+            def _to_hours(value: int | None, unit: str | None) -> int | None:
+                if value is None or not unit:
+                    return None
+                return value if unit == "hour" else value * 24
+
+            new_hours = _to_hours(new.deadline_value, new.deadline_unit)
+            old_hours = _to_hours(old.deadline_value, old.deadline_unit)
+            different_deadline = bool(new.deadline_text and old.deadline_text and (new_hours != old_hours or new.deadline_date != old.deadline_date) and same_action and recipients_compatible and overlap >= 0.28)
             new_pct = re.search(r"(\d+(?:\.\d+)?)\s*%", new.source_text)
             old_pct = re.search(r"(\d+(?:\.\d+)?)\s*%", old.source_text)
             different_metric = bool(new_pct and old_pct and new_pct.group(1) != old_pct.group(1) and overlap >= 0.22)

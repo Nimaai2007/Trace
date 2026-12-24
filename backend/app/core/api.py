@@ -1,6 +1,6 @@
 from __future__ import annotations
 import os, re, uuid, logging
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
@@ -10,7 +10,7 @@ from sqlalchemy import func, desc
 from app.core.config import settings
 from app.core.db import get_db
 from app.core.models import User, Document, Clause, Chunk, Obligation, Finding, ChatMessage, GraphEdge
-from app.core.security import hash_password, verify_password, issue_token, current_user
+from app.core.security import verify_password, issue_token, current_user
 from app.core.document_engine import extract_document, classify_document, segment_document, make_chunks, extract_provisions, extract_entities, sha256
 from app.core.analysis import retrieve, cross_document_analysis
 from app.core.graph import sync_workspace, graph_snapshot
@@ -61,43 +61,54 @@ async def _save_upload(file: UploadFile, db: Session) -> dict:
         raise HTTPException(422, f"Could not read {filename}: {exc}")
     if len(text.strip()) < 30:
         raise HTTPException(422, f"{filename} contains insufficient readable text")
-    os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
+    upload_root = Path(settings.UPLOAD_DIR).resolve()
+    os.makedirs(upload_root, exist_ok=True)
     doc_id = str(uuid.uuid4())
     safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", filename)[:180]
-    file_path = str(Path(settings.UPLOAD_DIR) / f"{doc_id}_{safe_name}")
-    Path(file_path).write_bytes(data)
-    title = Path(filename).stem.replace("_", " ").replace("-", " ").strip().title()
-    doc = Document(id=doc_id, filename=filename, title=title, document_type=classify_document(filename, text), sha256=digest, file_path=file_path, source_text=text, page_count=pages, status="PROCESSING", metadata_json={"format": suffix, "characters": len(text)})
-    db.add(doc); db.flush()
-    raw_clauses = segment_document(text)
-    clause_rows = []
-    for i, item in enumerate(raw_clauses):
-        row = Clause(document_id=doc.id, clause_ref=item.get("clause_ref"), heading=item.get("heading"), body=item.get("body", "").strip(), page_number=item.get("page"), ordinal=i, clause_type=item.get("clause_type", "PROVISION"), start_char=item.get("start", 0), end_char=item.get("end", 0))
-        db.add(row); clause_rows.append(row)
-    db.flush()
-    clause_by_ref = {c.clause_ref: c for c in clause_rows if c.clause_ref}
-    for row in clause_rows:
-        if row.clause_ref and "." in row.clause_ref:
-            parent_ref = row.clause_ref.rsplit(".", 1)[0]
-            if parent_ref in clause_by_ref: row.parent_clause_id = clause_by_ref[parent_ref].id
-    for item in make_chunks(text):
-        parent_clause = next((c for c in clause_rows if c.start_char <= item["start"] < max(c.end_char, c.start_char + 1)), None)
-        db.add(Chunk(document_id=doc.id, clause_id=parent_clause.id if parent_clause else None, content=item["content"], page_number=item.get("page"), start_char=item["start"], end_char=item["end"], ordinal=item["ordinal"]))
-    provisions = extract_provisions(raw_clauses)
-    for p in provisions:
-        ci = p.pop("clause_index", 0)
-        p.pop("review_required", None)
-        db.add(Obligation(document_id=doc.id, clause_id=clause_rows[ci].id if ci < len(clause_rows) else None, **p, review_required=True))
-    doc.status = "PROCESSED"; doc.processed_at = datetime.utcnow()
-    db.flush()
-    entities = extract_entities(text)
-    for entity in entities:
-        edge = GraphEdge(source_id=f"doc:{doc.id}", source_type="Document", target_id=f"entity:{entity.lower()}", target_type="Entity", relation="MENTIONS", provenance="EXTRACTED_ENTITY", confidence=0.65, review_status="UNVERIFIED", metadata_json={"entity": entity})
-        db.add(edge)
-    cross_document_analysis(db, doc)
-    db.commit()
+    target_path = (upload_root / f"{doc_id}_{safe_name}").resolve()
+    if not str(target_path).startswith(str(upload_root) + os.sep):
+        raise HTTPException(400, f"Invalid filename for {filename}")
+    target_path.write_bytes(data)
+    file_path = str(target_path)
+    try:
+        title = Path(filename).stem.replace("_", " ").replace("-", " ").strip().title()
+        doc = Document(id=doc_id, filename=filename, title=title, document_type=classify_document(filename, text), sha256=digest, file_path=file_path, source_text=text, page_count=pages, status="PROCESSING", metadata_json={"format": suffix, "characters": len(text)})
+        db.add(doc); db.flush()
+        raw_clauses = segment_document(text)
+        clause_rows = []
+        for i, item in enumerate(raw_clauses):
+            row = Clause(document_id=doc.id, clause_ref=item.get("clause_ref"), heading=item.get("heading"), body=item.get("body", "").strip(), page_number=item.get("page"), ordinal=i, clause_type=item.get("clause_type", "PROVISION"), start_char=item.get("start", 0), end_char=item.get("end", 0))
+            db.add(row); clause_rows.append(row)
+        db.flush()
+        clause_by_ref = {c.clause_ref: c for c in clause_rows if c.clause_ref}
+        for row in clause_rows:
+            if row.clause_ref and "." in row.clause_ref:
+                parent_ref = row.clause_ref.rsplit(".", 1)[0]
+                if parent_ref in clause_by_ref: row.parent_clause_id = clause_by_ref[parent_ref].id
+        chunks = make_chunks(text)
+        for item in chunks:
+            parent_clause = next((c for c in clause_rows if c.start_char <= item["start"] < max(c.end_char, c.start_char + 1)), None)
+            db.add(Chunk(document_id=doc.id, clause_id=parent_clause.id if parent_clause else None, content=item["content"], page_number=item.get("page"), start_char=item["start"], end_char=item["end"], ordinal=item["ordinal"]))
+        provisions = extract_provisions(raw_clauses)
+        for p in provisions:
+            ci = p.pop("clause_index", 0)
+            p.pop("review_required", None)
+            db.add(Obligation(document_id=doc.id, clause_id=clause_rows[ci].id if ci < len(clause_rows) else None, **p, review_required=True))
+        doc.status = "PROCESSED"; doc.processed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        db.flush()
+        entities = extract_entities(text)
+        for entity in entities:
+            edge = GraphEdge(source_id=f"doc:{doc.id}", source_type="Document", target_id=f"entity:{entity.lower()}", target_type="Entity", relation="MENTIONS", provenance="EXTRACTED_ENTITY", confidence=0.65, review_status="UNVERIFIED", metadata_json={"entity": entity})
+            db.add(edge)
+        cross_document_analysis(db, doc)
+        db.commit()
+    except Exception:
+        db.rollback()
+        try: target_path.unlink(missing_ok=True)
+        except OSError: pass
+        raise
     graph_synced = sync_workspace(db)
-    return {"id": doc.id, "filename": doc.filename, "title": doc.title, "document_type": doc.document_type, "status": doc.status, "pages": pages, "clauses": len(clause_rows), "chunks": len(make_chunks(text)), "provisions": len(provisions), "entities": len(entities), "graph_synced": graph_synced, "duplicate": False}
+    return {"id": doc.id, "filename": doc.filename, "title": doc.title, "document_type": doc.document_type, "status": doc.status, "pages": pages, "clauses": len(clause_rows), "chunks": len(chunks), "provisions": len(provisions), "entities": len(entities), "graph_synced": graph_synced, "duplicate": False}
 
 @router.post("/documents/upload")
 async def upload_documents(files: list[UploadFile] = File(...), db: Session = Depends(get_db), user: User = Depends(current_user)):
@@ -113,9 +124,11 @@ async def upload_documents(files: list[UploadFile] = File(...), db: Session = De
 
 @router.get("/documents")
 def list_documents(skip: int = 0, limit: int = 100, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    safe_skip = max(0, skip)
+    safe_limit = max(1, min(limit, 200))
     q = db.query(Document).order_by(desc(Document.created_at))
     total = q.count()
-    rows = q.offset(skip).limit(min(limit, 200)).all()
+    rows = q.offset(safe_skip).limit(safe_limit).all()
     return {"items": [{"id": d.id, "filename": d.filename, "title": d.title, "document_type": d.document_type, "status": d.status, "page_count": d.page_count, "created_at": d.created_at.isoformat(), "clause_count": len(d.clauses), "provision_count": len(d.obligations)} for d in rows], "total": total}
 
 @router.get("/documents/{document_id}")
@@ -136,21 +149,17 @@ def delete_document(document_id: str, db: Session = Depends(get_db), user: User 
     for finding in db.query(Finding).all():
         if d.id in (finding.document_ids or []): db.delete(finding)
     db.delete(d); db.commit()
-    try: Path(path).unlink(missing_ok=True)
+    upload_root = Path(settings.UPLOAD_DIR).resolve()
+    try:
+        resolved_path = Path(path).resolve()
+        if str(resolved_path).startswith(str(upload_root) + os.sep):
+            resolved_path.unlink(missing_ok=True)
     except OSError: pass
     return {"deleted": True, "id": document_id}
 
-@router.get("/dashboard/overview")
-def dashboard(db: Session = Depends(get_db), user: User = Depends(current_user)):
-    docs = db.query(Document).count(); provisions = db.query(Obligation).count(); findings = db.query(Finding).filter(Finding.status == "OPEN").count()
-    pending = db.query(Obligation).filter(Obligation.review_required == True).count(); deadline_count = db.query(Obligation).filter(Obligation.deadline_text.isnot(None)).count()
-    return {"kpis": {"total_documents": docs, "total_provisions": provisions, "open_findings": findings, "review_required": pending, "total_deadlines": deadline_count},
-        "recent_documents": [{"id": d.id, "title": d.title, "filename": d.filename, "status": d.status, "created_at": d.created_at.isoformat()} for d in db.query(Document).order_by(desc(Document.created_at)).limit(5).all()],
-        "recent_findings": [{"id": f.id, "title": f.title, "severity": f.severity, "status": f.status, "finding_type": f.finding_type} for f in db.query(Finding).order_by(desc(Finding.created_at)).limit(5).all()]}
-
 @router.get("/deadlines")
 def deadlines(db: Session = Depends(get_db), user: User = Depends(current_user)):
-    rows = db.query(Obligation, Document, Clause).join(Document, Obligation.document_id == Document.id).outerjoin(Clause, Obligation.clause_id == Clause.id).filter(Obligation.deadline_text.isnot(None)).order_by(Document.title.asc()).all()
+    rows = db.query(Obligation, Document, Clause).join(Document, Obligation.document_id == Document.id).outerjoin(Clause, Obligation.clause_id == Clause.id).filter(Obligation.deadline_text.isnot(None)).order_by(Document.title.asc(), Obligation.created_at.asc()).all()
     return {"items": [{"id": o.id, "document_id": d.id, "document": d.title, "filename": d.filename, "section": (c.clause_ref or c.heading) if c else "Extracted provision", "actor": o.actor, "action": o.action, "deadline": o.deadline_text, "deadline_date": o.deadline_date, "source_text": o.source_text, "confidence": o.confidence, "review_required": o.review_required} for o, d, c in rows], "total": len(rows)}
 
 @router.get("/findings")
@@ -161,8 +170,9 @@ def findings(db: Session = Depends(get_db), user: User = Depends(current_user)):
 def update_finding(finding_id: str, status: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
     f = db.get(Finding, finding_id)
     if not f: raise HTTPException(404, "Finding not found")
-    if status not in {"OPEN", "IN_REVIEW", "RESOLVED", "DISMISSED"}: raise HTTPException(400, "Invalid status")
-    f.status = status; db.commit()
+    normalized = status.strip().upper()
+    if normalized not in {"OPEN", "IN_REVIEW", "RESOLVED", "DISMISSED"}: raise HTTPException(400, "Invalid status")
+    f.status = normalized; db.commit()
     return {"id": f.id, "status": f.status}
 
 @router.get("/graph")
@@ -222,13 +232,14 @@ async def copilot(body: ChatBody, db: Session = Depends(get_db), user: User = De
     answer = await _llm_answer(body.message, evidence) if evidence else None
     provider = "configured-llm" if answer else "local-evidence-engine"
     if not answer: answer = _offline_answer(body.message, evidence)
-    citations = [{"source_id": e["id"], "document": e["document"], "filename": e["filename"], "section": e["section"], "page": e.get("page"), "excerpt": e["excerpt"], "kind": e["kind"]} for e in evidence]
+    citations = [{"source_id": e["id"], "document_id": e.get("document_id"), "document": e["document"], "filename": e["filename"], "section": e["section"], "page": e.get("page"), "excerpt": e["excerpt"], "kind": e["kind"]} for e in evidence]
     db.add(ChatMessage(role="user", content=body.message, citations=[])); db.add(ChatMessage(role="assistant", content=answer, citations=citations)); db.commit()
     return {"response": answer, "citations": citations, "provider": provider, "evidence_count": len(citations), "graph_context_used": any(e.get("kind") == "graph_relationship" for e in evidence), "limitations": [] if provider == "configured-llm" else ["Offline evidence synthesis is not unrestricted natural-language reasoning.", "Legal applicability and consequences require source verification and qualified review."]}
 
 @router.get("/copilot/history")
 def chat_history(limit: int = 50, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    rows = db.query(ChatMessage).order_by(ChatMessage.created_at.desc()).limit(min(limit, 100)).all()
+    safe_limit = max(1, min(limit, 100))
+    rows = db.query(ChatMessage).order_by(ChatMessage.created_at.desc()).limit(safe_limit).all()
     return {"items": [{"id": m.id, "role": m.role, "content": m.content, "citations": m.citations, "created_at": m.created_at.isoformat()} for m in reversed(rows)]}
 
 @router.get("/health")

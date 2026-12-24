@@ -9,7 +9,8 @@ import { getStore, ingestDocumentBuffer } from '@/lib/server/store'
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-const MAX_UPLOAD_MB = Number(process.env.MAX_UPLOAD_MB || '50')
+const parsedMaxUploadMb = Number(process.env.MAX_UPLOAD_MB || '50')
+const MAX_UPLOAD_MB = Number.isFinite(parsedMaxUploadMb) && parsedMaxUploadMb > 0 ? parsedMaxUploadMb : 50
 
 function requireUser(request: NextRequest): UserRecord | Response {
   const auth = request.headers.get('authorization') || ''
@@ -51,6 +52,9 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
   const { path: pathParts } = await context.params
   const externalBase = (process.env.BACKEND_API_URL || '').trim()
   if (externalBase) {
+    if (pathParts.some(p => !p || p === '.' || p === '..' || p.includes('\\') || p.includes('?'))) {
+      return Response.json({ detail: 'Invalid API path' }, { status: 400 })
+    }
     return proxyExternal(request, pathParts, externalBase)
   }
 
@@ -91,28 +95,6 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
       graph: 'in-memory-mirror',
       llm: hasLlm ? 'configured' : 'offline-evidence-mode',
       external_ai_enabled: hasLlm,
-    })
-  }
-
-  if (route === '/dashboard/overview' && method === 'GET') {
-    const recentDocs = [...store.documents]
-      .sort((a, b) => b.created_at.localeCompare(a.created_at))
-      .slice(0, 5)
-      .map(d => ({ id: d.id, title: d.title, filename: d.filename, status: d.status, created_at: d.created_at }))
-    const recentFindings = [...store.findings]
-      .sort((a, b) => b.created_at.localeCompare(a.created_at))
-      .slice(0, 5)
-      .map(f => ({ id: f.id, title: f.title, severity: f.severity, status: f.status, finding_type: f.finding_type }))
-    return Response.json({
-      kpis: {
-        total_documents: store.documents.length,
-        total_provisions: store.obligations.length,
-        open_findings: store.findings.filter(f => f.status === 'OPEN').length,
-        review_required: store.obligations.filter(o => o.review_required).length,
-        total_deadlines: store.obligations.filter(o => Boolean(o.deadline_text)).length,
-      },
-      recent_documents: recentDocs,
-      recent_findings: recentFindings,
     })
   }
 
@@ -158,8 +140,10 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
   }
 
   if (route === '/documents' && method === 'GET') {
-    const skip = Number(request.nextUrl.searchParams.get('skip') || '0')
-    const limit = Math.min(Number(request.nextUrl.searchParams.get('limit') || '100'), 200)
+    const rawSkip = Number(request.nextUrl.searchParams.get('skip') || '0')
+    const rawLimit = Number(request.nextUrl.searchParams.get('limit') || '100')
+    const skip = Number.isFinite(rawSkip) && rawSkip >= 0 ? Math.floor(rawSkip) : 0
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 200) : 100
     const sorted = [...store.documents].sort((a, b) => b.created_at.localeCompare(a.created_at))
     const slice = sorted.slice(skip, skip + limit)
     return Response.json({
@@ -265,7 +249,7 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
           review_required: o.review_required,
         }
       })
-      .sort((a, b) => a.document.localeCompare(b.document))
+      .sort((a, b) => a.document.localeCompare(b.document) || a.section.localeCompare(b.section) || a.action.localeCompare(b.action))
     return Response.json({ items, total: items.length })
   }
 
@@ -277,7 +261,7 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
   if (pathParts[0] === 'findings' && pathParts.length === 2 && method === 'PATCH') {
     const finding = store.findings.find(f => f.id === pathParts[1])
     if (!finding) return Response.json({ detail: 'Finding not found' }, { status: 404 })
-    const status = request.nextUrl.searchParams.get('status') || ''
+    const status = (request.nextUrl.searchParams.get('status') || '').trim().toUpperCase()
     if (!['OPEN', 'IN_REVIEW', 'RESOLVED', 'DISMISSED'].includes(status)) {
       return Response.json({ detail: 'Invalid status' }, { status: 400 })
     }
@@ -301,6 +285,7 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
     const answer = llmResponse ?? offlineAnswer(message, evidence)
     const citations = evidence.map(e => ({
       source_id: e.id,
+      document_id: e.document_id,
       document: e.document,
       filename: e.filename,
       section: e.section,
@@ -339,7 +324,8 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
   }
 
   if (route === '/copilot/history' && method === 'GET') {
-    const limit = Math.min(Number(request.nextUrl.searchParams.get('limit') || '50'), 100)
+    const rawLimit = Number(request.nextUrl.searchParams.get('limit') || '50')
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 100) : 50
     const items = store.chatMessages.slice(-limit)
     return Response.json({ items })
   }

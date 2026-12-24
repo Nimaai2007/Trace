@@ -141,7 +141,7 @@ export function segmentDocument(text: string): ExtractedClause[] {
         m && (numberedText.length > 85 || /\b(shall|must|may|means|is|are|will|required)\b/i.test(numberedText)),
       )
       const clauseRef = m
-        ? m[1].replace(/[.)]+$/, '')
+        ? m[1].replace(/[.)]+$/, '').replace(/^\(/, '')
         : markdownNumber
           ? markdownNumber[1].replace(/[.)]+$/, '')
           : null
@@ -262,23 +262,35 @@ function extractDeadline(sentence: string): { text: string | null; value: number
 }
 
 function extractAbsoluteDeadline(sentence: string): string | null {
-  const months = 'January|February|March|April|May|June|July|August|September|October|November|December'
-  const candidates = [
-    new RegExp(`\\b(?:by|on or before|no later than)\\s+(\\d{4}-\\d{2}-\\d{2})\\b`, 'i'),
-    new RegExp(`\\b(?:by|on or before|no later than)\\s+(\\d{1,2}\\s+(?:${months})\\s+\\d{4})\\b`, 'i'),
-    new RegExp(`\\b(?:by|on or before|no later than)\\s+((?:${months})\\s+\\d{1,2},?\\s+\\d{4})\\b`, 'i'),
+  const monthNames = [
+    'january', 'february', 'march', 'april', 'may', 'june',
+    'july', 'august', 'september', 'october', 'november', 'december',
   ]
-  for (const pattern of candidates) {
-    const match = sentence.match(pattern)
-    if (!match) continue
-    const raw = match[1].trim()
-    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw
-    const parsed = new Date(raw)
-    if (!Number.isNaN(parsed.getTime())) {
-      const y = parsed.getUTCFullYear()
-      const m = String(parsed.getUTCMonth() + 1).padStart(2, '0')
-      const d = String(parsed.getUTCDate()).padStart(2, '0')
-      return `${y}-${m}-${d}`
+  const months = 'January|February|March|April|May|June|July|August|September|October|November|December'
+  const isoMatch = sentence.match(/\b(?:by|on or before|no later than)\s+(\d{4}-\d{2}-\d{2})\b/i)
+  if (isoMatch) {
+    const [y, m, d] = isoMatch[1].split('-').map(Number)
+    const dt = new Date(Date.UTC(y, m - 1, d))
+    if (dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d) return isoMatch[1]
+  }
+  const dmyMatch = sentence.match(new RegExp(`\\b(?:by|on or before|no later than)\\s+(\\d{1,2})\\s+(${months})\\s+(\\d{4})\\b`, 'i'))
+  if (dmyMatch) {
+    const day = Number(dmyMatch[1])
+    const month = monthNames.indexOf(dmyMatch[2].toLowerCase())
+    const year = Number(dmyMatch[3])
+    const dt = new Date(Date.UTC(year, month, day))
+    if (dt.getUTCFullYear() === year && dt.getUTCMonth() === month && dt.getUTCDate() === day) {
+      return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+    }
+  }
+  const mdyMatch = sentence.match(new RegExp(`\\b(?:by|on or before|no later than)\\s+(${months})\\s+(\\d{1,2}),?\\s+(\\d{4})\\b`, 'i'))
+  if (mdyMatch) {
+    const month = monthNames.indexOf(mdyMatch[1].toLowerCase())
+    const day = Number(mdyMatch[2])
+    const year = Number(mdyMatch[3])
+    const dt = new Date(Date.UTC(year, month, day))
+    if (dt.getUTCFullYear() === year && dt.getUTCMonth() === month && dt.getUTCDate() === day) {
+      return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
     }
   }
   return null
@@ -300,7 +312,7 @@ export function extractProvisions(clauses: ExtractedClause[]): ExtractedProvisio
       if (!modality) continue
 
       const modalMatch = s.match(
-        /\b(?:shall|must|required to|is obligated to|will|may|must not|shall not|may not|prohibited|is forbidden|is permitted to|is entitled to|can)\b/i,
+        /\b(?:must not|shall not|may not|is forbidden|prohibited|is permitted to|is entitled to|required to|is obligated to|shall|must|will|may|can)\b/i,
       )
       const actorRaw = modalMatch && modalMatch.index !== undefined ? s.slice(0, modalMatch.index).replace(/^[ ,;:]+|[ ,;:]+$/g, '') : ''
       const actor = actorRaw ? actorRaw.slice(-120) : null

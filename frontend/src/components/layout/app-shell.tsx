@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
-import { Activity, ClipboardList, FileText, LogOut, Menu, MessageSquare, Network, ShieldAlert, X } from 'lucide-react'
+import { ClipboardList, FileText, LogOut, Menu, MessageSquare, Network, ShieldAlert, X } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import { useEffect, useRef, useState } from 'react'
 import { TraceMark } from '@/components/ui/brand'
@@ -10,10 +10,9 @@ import { useSlidingIndicator } from '@/components/ui/motion'
 import { formatComplianceDate, getToday } from '@/lib/utils'
 
 const nav = [
-  { href: '/', label: 'Overview', icon: Activity },
+  { href: '/obligations', label: 'Obligations', icon: ClipboardList },
   { href: '/documents', label: 'Documents', icon: FileText },
   { href: '/findings', label: 'Findings', icon: ShieldAlert },
-  { href: '/obligations', label: 'Obligations', icon: ClipboardList },
   { href: '/graph', label: 'Graph', icon: Network },
   { href: '/copilot', label: 'Copilot', icon: MessageSquare },
 ]
@@ -30,13 +29,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const menuButton = useRef<HTMLButtonElement>(null)
   const closeMenuButton = useRef<HTMLButtonElement>(null)
   const navDrawer = useRef<HTMLElement>(null)
-  const pageTitle = nav.find(item => item.href === path || (item.href !== '/' && path.startsWith(`${item.href}/`)))?.label ?? 'Workspace'
+  const pageTitle = nav.find(item => item.href === path || path.startsWith(`${item.href}/`))?.label ?? 'Workspace'
   const [scrolled, setScrolled] = useState(false)
+  const [today, setToday] = useState<Date | null>(null)
   const { ref: navList, box } = useSlidingIndicator<HTMLElement>(path)
   const signOut = () => {
     logout()
     router.replace('/login')
   }
+
+  useEffect(() => {
+    setToday(getToday())
+  }, [])
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 56)
@@ -69,10 +73,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         }
       }
     }
+    const trigger = menuButton.current
     document.addEventListener('keydown', handleKeyDown)
     return () => {
       document.removeEventListener('keydown', handleKeyDown)
-      menuButton.current?.focus()
+      trigger?.focus()
     }
   }, [open])
 
@@ -94,7 +99,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         className={`${open ? 'visible translate-x-0 transition-transform' : 'invisible -translate-x-full transition-[transform,visibility]'} fixed inset-y-0 left-0 z-40 flex w-64 flex-col overflow-y-auto border-r border-border bg-linen p-4 duration-300 ease-[var(--ease-out)] md:visible md:sticky md:top-0 md:h-screen md:translate-x-0`}
       >
         <div className="mb-9 flex items-center justify-between gap-3 px-2 pt-1">
-          <Link href="/" onClick={() => setOpen(false)} className="group flex items-center gap-3 rounded-lg">
+          <Link href="/obligations" onClick={() => setOpen(false)} className="group flex items-center gap-3 rounded-lg">
             <span className="transition-transform duration-500 ease-[var(--ease-spring)] group-hover:-rotate-6 group-hover:scale-105"><TraceMark animated /></span>
             <span>
               <span className="font-display block text-2xl font-semibold leading-none tracking-wide">TRACE</span>
@@ -157,7 +162,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <Menu size={20} aria-hidden="true" />
           </button>
           <span aria-hidden="true" className={`font-display text-xl font-medium transition duration-300 ${scrolled ? 'translate-y-0 opacity-100' : 'translate-y-2 opacity-0'}`}>{pageTitle}</span>
-          <time dateTime={formatIso(getToday())} className="ml-auto text-sm text-secondary">{formatComplianceDate(getToday())}</time>
+          <time
+            dateTime={today ? formatIso(today) : undefined}
+            suppressHydrationWarning
+            className="ml-auto text-sm text-secondary"
+          >
+            {today ? formatComplianceDate(today) : ''}
+          </time>
         </header>
         <main className="mx-auto w-full max-w-[1360px] px-4 pb-12 pt-4 md:px-10">{children}</main>
       </div>

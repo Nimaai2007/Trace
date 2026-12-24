@@ -29,7 +29,19 @@ function ThreadArt() {
 export default function LoginPage() {
   const [email, setEmail] = useState('admin@trace.com'); const [password, setPassword] = useState('TRACE@123456'); const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
   const { login } = useAuth(); const router = useRouter()
-  async function submit(e: FormEvent) { e.preventDefault(); setError(''); setBusy(true); try { await login(email, password); router.replace('/') } catch (err: any) { setError(err.message || 'Sign-in failed') } finally { setBusy(false) } }
+  async function submit(e: FormEvent) {
+    e.preventDefault()
+    setError('')
+    setBusy(true)
+    try {
+      await login(email, password)
+      router.replace('/obligations')
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Sign-in failed')
+    } finally {
+      setBusy(false)
+    }
+  }
   const field = 'mt-2 h-12 w-full rounded-[10px] border border-control bg-paper px-4 text-sm text-ink outline-none transition duration-200 focus:border-ink focus:shadow-[0_0_0_4px_rgb(201_181_156/55%)]'
   return (
     <main className="grid min-h-screen lg:grid-cols-[1.15fr_1fr]">

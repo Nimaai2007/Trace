@@ -13,24 +13,25 @@ def extract_document(data: bytes, filename: str) -> tuple[str, int]:
         raise ValueError(f"Unsupported file type: {ext or 'unknown'}")
     if ext == ".pdf":
         import fitz
-        pdf = fitz.open(stream=data, filetype="pdf")
-        pages = []
-        for i, page in enumerate(pdf):
-            page_text = page.get_text("text") or ""
-            if len(page_text.strip()) < 25:
-                try:
-                    import pytesseract
-                    from PIL import Image
-                    from io import BytesIO
-                    pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
-                    page_text = pytesseract.image_to_string(Image.open(BytesIO(pix.tobytes("png"))))
-                except Exception:
-                    pass
-            pages.append(f"\n[PAGE:{i + 1}]\n{page_text.strip()}")
+        with fitz.open(stream=data, filetype="pdf") as pdf:
+            pages = []
+            for i, page in enumerate(pdf):
+                page_text = page.get_text("text") or ""
+                if len(page_text.strip()) < 25:
+                    try:
+                        import pytesseract
+                        from PIL import Image
+                        from io import BytesIO
+                        pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                        page_text = pytesseract.image_to_string(Image.open(BytesIO(pix.tobytes("png"))))
+                    except Exception:
+                        pass
+                pages.append(f"\n[PAGE:{i + 1}]\n{page_text.strip()}")
+            page_count = len(pdf)
         text = "\n".join(pages).strip()
         if len(text) < 40:
             raise ValueError("PDF contains little or no readable text. Check whether the scan is legible and ensure OCR is available in the container.")
-        return text, len(pdf)
+        return text, page_count
     if ext == ".docx":
         from docx import Document as DocxDocument
         from io import BytesIO
@@ -119,7 +120,7 @@ def segment_document(text: str) -> list[dict[str, Any]]:
                 clauses.append(current)
             numbered_text = m.group(2).strip() if m else ""
             sentence_like = bool(m and (len(numbered_text) > 85 or re.search(r"\b(shall|must|may|means|is|are|will|required)\b", numbered_text, re.I)))
-            clause_ref = m.group(1).rstrip(".)") if m else markdown_number.group(1).rstrip(".)") if markdown_number else None
+            clause_ref = m.group(1).rstrip(".)").lstrip("(") if m else markdown_number.group(1).rstrip(".)") if markdown_number else None
             heading_text = (numbered_text[:140] if m and not sentence_like else None) if m else (markdown_number.group(2).strip() if markdown_number else markdown_heading.group(1).strip())
             current = {"clause_ref": clause_ref,
                        "heading": heading_text,
@@ -137,15 +138,7 @@ def segment_document(text: str) -> list[dict[str, Any]]:
     if not clauses:
         for i, para in enumerate(re.split(r"\n\s*\n", clean)):
             if para.strip(): clauses.append({"clause_ref": None, "heading": None, "body": para.strip(), "start": clean.find(para), "end": clean.find(para) + len(para), "page": _page_for(clean, clean.find(para)), "clause_type": "PROVISION"})
-    # Merge heading-only records into the following body when necessary.
-    result = []
-    for item in clauses:
-        body = item["body"].strip()
-        if not body and item.get("heading"):
-            result.append(item)
-        else:
-            result.append(item)
-    return result
+    return clauses
 
 
 def make_chunks(text: str, max_chars: int = 1100, overlap: int = 140) -> list[dict[str, Any]]:
@@ -220,7 +213,7 @@ def extract_provisions(clauses: list[dict[str, Any]]) -> list[dict[str, Any]]:
             elif re.search(r"\b(shall|must|required to|is obligated to|will)\b", s, re.I): modality = "OBLIGATION"
             elif re.search(r"\b(may|is permitted to|is entitled to|can)\b", s, re.I): modality = "PERMISSION"
             if not modality: continue
-            modal_match = re.search(r"\b(?:shall|must|required to|is obligated to|will|may|must not|shall not|may not|prohibited|is forbidden|is permitted to|is entitled to|can)\b", s, re.I)
+            modal_match = re.search(r"\b(?:must not|shall not|may not|is forbidden|prohibited|is permitted to|is entitled to|required to|is obligated to|shall|must|will|may|can)\b", s, re.I)
             actor = s[:modal_match.start()].strip(" ,;:") if modal_match else None
             actor = actor[-120:] if actor else None
             deadline_text, deadline_value, deadline_unit = _deadline(s)

@@ -9,11 +9,18 @@ _driver = None
 def driver():
     global _driver
     if _driver is None:
+        candidate = None
         try:
             from neo4j import GraphDatabase
-            _driver = GraphDatabase.driver(settings.NEO4J_URI, auth=(settings.NEO4J_USER, settings.NEO4J_PASSWORD), connection_timeout=3)
-            _driver.verify_connectivity()
+            candidate = GraphDatabase.driver(settings.NEO4J_URI, auth=(settings.NEO4J_USER, settings.NEO4J_PASSWORD), connection_timeout=3)
+            candidate.verify_connectivity()
+            _driver = candidate
         except Exception as exc:
+            if candidate is not None:
+                try:
+                    candidate.close()
+                except Exception:
+                    pass
             log.warning("Neo4j unavailable; PostgreSQL graph mirror remains active: %s", exc)
             _driver = None
     return _driver

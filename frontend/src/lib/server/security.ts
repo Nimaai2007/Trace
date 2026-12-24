@@ -10,8 +10,18 @@ export interface UserRecord {
   created_at: string
 }
 
-const SECRET_KEY = process.env.SECRET_KEY || 'trace-local-ephemeral-secret-key-change-in-production'
-const ACCESS_TOKEN_MINUTES = Number(process.env.ACCESS_TOKEN_MINUTES || '720')
+const globalForSecret = globalThis as typeof globalThis & { __traceSecretKey?: string }
+function getSecretKey(): string {
+  const configured = (process.env.SECRET_KEY || '').trim()
+  if (configured) return configured
+  if (!globalForSecret.__traceSecretKey) {
+    globalForSecret.__traceSecretKey = crypto.randomBytes(32).toString('hex')
+  }
+  return globalForSecret.__traceSecretKey
+}
+const SECRET_KEY = getSecretKey()
+const parsedMinutes = Number(process.env.ACCESS_TOKEN_MINUTES || '720')
+const ACCESS_TOKEN_MINUTES = Number.isFinite(parsedMinutes) && parsedMinutes > 0 ? parsedMinutes : 720
 
 function b64url(input: Buffer | string): string {
   const buf = typeof input === 'string' ? Buffer.from(input, 'utf8') : input
