@@ -12,5 +12,3 @@ beautifulsoup4==4.13.3
 httpx==0.28.1
 pytesseract==0.3.13
 Pillow==11.1.0
-boto3==1.37.18
-pgvector==0.3.6

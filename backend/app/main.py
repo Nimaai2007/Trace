@@ -6,7 +6,6 @@ from app.core.config import settings
 from app.core.db import Base, engine, SessionLocal
 from app.core.models import User
 from app.core.security import hash_password
-from app.core.aws import load_secrets_from_aws
 from app.core.api import router
 from app.core.graph import close_graph
 
@@ -15,7 +14,6 @@ log = logging.getLogger("trace")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    load_secrets_from_aws()
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:

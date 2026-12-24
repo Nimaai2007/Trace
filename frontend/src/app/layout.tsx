@@ -20,8 +20,8 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang='en' suppressHydrationWarning>
-      <body className='min-h-screen antialiased' suppressHydrationWarning>
+    <html lang='en'>
+      <body className='min-h-screen antialiased'>
         <AuthProvider>
           {children}
         </AuthProvider>

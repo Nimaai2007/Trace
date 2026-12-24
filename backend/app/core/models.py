@@ -22,8 +22,6 @@ class Document(Base):
     document_type: Mapped[str] = mapped_column(String(80), default="UNCLASSIFIED")
     sha256: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     file_path: Mapped[str] = mapped_column(Text)
-    s3_key: Mapped[str | None] = mapped_column(Text, nullable=True)
-    job_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     source_text: Mapped[str] = mapped_column(Text)
     page_count: Mapped[int] = mapped_column(Integer, default=1)
     status: Mapped[str] = mapped_column(String(40), default="PROCESSING")
@@ -60,7 +58,6 @@ class Chunk(Base):
     start_char: Mapped[int] = mapped_column(Integer, default=0)
     end_char: Mapped[int] = mapped_column(Integer, default=0)
     ordinal: Mapped[int] = mapped_column(Integer, default=0)
-    embedding_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
     document = relationship("Document", back_populates="chunks")
 
 class Obligation(Base):
@@ -82,7 +79,6 @@ class Obligation(Base):
     source_text: Mapped[str] = mapped_column(Text)
     confidence: Mapped[float] = mapped_column(Float, default=0.5)
     review_required: Mapped[bool] = mapped_column(Boolean, default=True)
-    embedding_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     document = relationship("Document", back_populates="obligations")
 
@@ -97,7 +93,6 @@ class Finding(Base):
     evidence: Mapped[list] = mapped_column(JSON, default=list)
     status: Mapped[str] = mapped_column(String(30), default="OPEN")
     confidence: Mapped[float] = mapped_column(Float, default=0.5)
-    alert_sent: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 class GraphEdge(Base):

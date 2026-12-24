@@ -38,9 +38,7 @@ export default function Obligations() {
   const [search, setSearch] = useState('')
   const searchParams = useSearchParams()
   const dueFilter = searchParams.get('due')
-  const [today, setToday] = useState<Date | null>(null)
-
-  useEffect(() => { setToday(getToday()) }, [])
+  const today = getToday()
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -57,24 +55,22 @@ export default function Obligations() {
   useEffect(() => { void load() }, [load])
 
   const allRecords = useMemo(
-    () => (today ? sortDeadlinesByDate(data?.items ?? [], today) : (data?.items ?? [])),
+    () => sortDeadlinesByDate(data?.items ?? [], today),
     [data, today],
   )
-  const overdueCount = today ? allRecords.filter(item => getDeadlineBucket(item.deadline_date, today) === 'overdue').length : 0
-  const dueThisWeekCount = today ? allRecords.filter(item => getDeadlineBucket(item.deadline_date, today) === 'week').length : 0
-  const next30Count = today
-    ? allRecords.filter(item => {
-        const days = item.deadline_date ? getDaysUntil(item.deadline_date, today) : null
-        return days !== null && days >= 0 && days <= 30
-      }).length
-    : 0
+  const overdueCount = allRecords.filter(item => getDeadlineBucket(item.deadline_date, today) === 'overdue').length
+  const dueThisWeekCount = allRecords.filter(item => getDeadlineBucket(item.deadline_date, today) === 'week').length
+  const next30Count = allRecords.filter(item => {
+    const days = item.deadline_date ? getDaysUntil(item.deadline_date, today) : null
+    return days !== null && days >= 0 && days <= 30
+  }).length
   const filteredRecords = allRecords.filter(item => {
-    const matchesDate = !dueFilter || (today ? (dueFilter === 'next30'
+    const matchesDate = !dueFilter || (dueFilter === 'next30'
       ? (() => {
           const days = item.deadline_date ? getDaysUntil(item.deadline_date, today) : null
           return days !== null && days >= 0 && days <= 30
         })()
-      : getDeadlineBucket(item.deadline_date, today) === dueFilter) : false)
+      : getDeadlineBucket(item.deadline_date, today) === dueFilter)
     const searchText = `${item.document} ${item.filename} ${item.section} ${item.actor ?? ''} ${item.action} ${item.deadline}`.toLowerCase()
     return matchesDate && searchText.includes(search.trim().toLowerCase())
   })
@@ -99,8 +95,8 @@ export default function Obligations() {
       value: item => item.deadline_date ?? '9999-12-31',
       render: item => (
         <div className="whitespace-nowrap">
-          <div className="font-semibold">{today ? dueLabel(item, today) : item.deadline}</div>
-          {today && item.deadline_date && (
+          <div className="font-semibold">{dueLabel(item, today)}</div>
+          {item.deadline_date && (
             <span className={`mt-1.5 inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${bucketTone[getDeadlineBucket(item.deadline_date, today)].pill}`}>
               {relativeDue(item.deadline_date, today)}
             </span>
@@ -165,7 +161,7 @@ export default function Obligations() {
       ) : (
         <ol key="timeline" aria-label="Obligation timeline" className="relative">
           {filteredRecords.map((item, index) => {
-            const tone = today ? bucketTone[getDeadlineBucket(item.deadline_date, today)] : bucketTone.undated
+            const tone = bucketTone[getDeadlineBucket(item.deadline_date, today)]
             const delay = `${Math.min(index, 8) * 90}ms`
             return (
               <li key={item.id} className="relative grid gap-x-6 pb-6 pl-10 md:grid-cols-[150px_minmax(0,1fr)] md:pl-0">
@@ -174,8 +170,8 @@ export default function Obligations() {
                 )}
                 <span aria-hidden="true" className={`pop absolute left-0 top-1.5 h-[15px] w-[15px] rounded-full border-[3px] md:left-[170px] ${tone.dot}`} style={{ animationDelay: delay }} />
                 <div className="md:pr-12 md:text-right">
-                  <time dateTime={item.deadline_date ?? undefined} className="font-display text-xl">{today ? dueLabel(item, today) : item.deadline}</time>
-                  {today && item.deadline_date && <div className={`text-sm font-medium ${tone.text}`}>{relativeDue(item.deadline_date, today)}</div>}
+                  <time dateTime={item.deadline_date ?? undefined} className="font-display text-xl">{dueLabel(item, today)}</time>
+                  {item.deadline_date && <div className={`text-sm font-medium ${tone.text}`}>{relativeDue(item.deadline_date, today)}</div>}
                 </div>
                 <article className="panel animate-rise mt-3 min-w-0 p-5 transition-colors hover:border-control md:ml-8 md:mt-0" style={{ animationDelay: delay }}>
                   <h3 className="font-semibold">{item.action}</h3>

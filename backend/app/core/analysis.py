@@ -2,8 +2,6 @@ from __future__ import annotations
 import re, math
 from collections import Counter
 from sqlalchemy.orm import Session
-from app.core.config import settings
-from app.core.aws import cosine_similarity, embed_text_bedrock
 from app.core.models import Document, Chunk, Obligation, Finding, GraphEdge, Clause
 
 STOP = set("the a an and or but if then when where while of to for in on by with from is are was were be been being shall must may will can should within into upon after before as at this that it its their they we you our your any such not no".split())
@@ -29,90 +27,6 @@ def bm25(query: str, docs: list[tuple[dict, str]], limit: int = 8) -> list[dict]
     scored.sort(key=lambda x: x[0], reverse=True)
     return [{**r, "score": round(s, 4)} for s, r in scored[:limit]]
 
-def _hybrid_rank(
-    query: str,
-    docs: list[tuple[dict, str]],
-    query_embedding: list[float] | None,
-    limit: int = 8,
-) -> list[dict]:
-    """Blend BM25 lexical scores with vector cosine similarity when embeddings exist."""
-    lexical = bm25(query, docs, max(limit * 2, 16))
-    if not query_embedding:
-        return lexical[:limit]
-
-    lex_scores = {r["id"]: float(r.get("score", 0.0)) for r in lexical}
-    max_lex = max(lex_scores.values(), default=0.0) or 1.0
-    vec_weight = max(0.0, min(1.0, settings.HYBRID_VECTOR_WEIGHT))
-    lex_weight = 1.0 - vec_weight
-
-    scored: list[tuple[float, dict]] = []
-    for record, _ in docs:
-        vec = record.get("embedding")
-        v_score = cosine_similarity(query_embedding, vec) if vec else 0.0
-        l_score = lex_scores.get(record["id"], 0.0) / max_lex
-        combined = lex_weight * l_score + vec_weight * v_score
-        if combined > 0:
-            cleaned = {k: v for k, v in record.items() if k != "embedding"}
-            scored.append((combined, cleaned))
-    scored.sort(key=lambda x: x[0], reverse=True)
-    return [{**r, "score": round(s, 4)} for s, r in scored[:limit]]
-
-
-def _deadline_hours(value: int | None, unit: str | None) -> float | None:
-    if value is None or not unit:
-        return None
-    normalized = unit.lower().rstrip("s")
-    if normalized == "hour":
-        return float(value)
-    if normalized == "day":
-        return float(value) * 24.0
-    if normalized == "week":
-        return float(value) * 24.0 * 7.0
-    if normalized == "month":
-        return float(value) * 24.0 * 30.0
-    return float(value)
-
-
-def classify_finding_severity(
-    mismatch_kind: str,
-    left_text: str,
-    right_text: str,
-    left_value: int | None = None,
-    left_unit: str | None = None,
-    right_value: int | None = None,
-    right_unit: str | None = None,
-    overlap: float = 0.0,
-) -> str:
-    """Deterministic severity classification for cross-document inconsistencies.
-
-    - CRITICAL: security incident / breach notification deadline conflicts with >=2x gap
-    - HIGH: retention / regulatory / legal deadline conflicts with >=1.5x gap, or any incident conflict
-    - MEDIUM: numeric SLA / availability / metric mismatches
-    - REVIEW: low-confidence or unclassified differences
-    """
-    combined = f"{left_text} {right_text}".lower()
-    is_incident = bool(re.search(r"\b(incident|breach|security event|notify|notification)\b", combined))
-    is_retention = bool(re.search(r"\b(retain|retention|logs?|delete|disposal|preserve)\b", combined))
-
-    if mismatch_kind == "deadline":
-        l_hrs = _deadline_hours(left_value, left_unit)
-        r_hrs = _deadline_hours(right_value, right_unit)
-        ratio = max(l_hrs, r_hrs) / max(1e-6, min(l_hrs, r_hrs)) if l_hrs and r_hrs else 1.0
-        if is_incident and ratio >= 2.0:
-            return "CRITICAL"
-        if is_incident:
-            return "HIGH"
-        if is_retention and ratio >= 1.5:
-            return "HIGH"
-        if ratio >= 2.0 and overlap >= 0.35:
-            return "HIGH"
-        return "MEDIUM"
-
-    if mismatch_kind == "numeric commitment":
-        return "MEDIUM" if overlap >= 0.25 else "REVIEW"
-    return "REVIEW"
-
-
 def retrieve(db: Session, query: str, document_id: str | None = None) -> tuple[list[dict], list[dict]]:
     chunks_q = db.query(Chunk, Document, Clause).join(Document, Chunk.document_id == Document.id).outerjoin(Clause, Chunk.clause_id == Clause.id)
     obl_q = db.query(Obligation, Document, Clause).join(Document, Obligation.document_id == Document.id).outerjoin(Clause, Obligation.clause_id == Clause.id)
@@ -124,21 +38,18 @@ def retrieve(db: Session, query: str, document_id: str | None = None) -> tuple[l
     for chunk, doc, clause in chunks_q.all():
         section = (clause.clause_ref or clause.heading) if clause else f"Chunk {chunk.ordinal + 1}"
         candidates.append(({"id": chunk.id, "document_id": doc.id, "document": doc.title, "filename": doc.filename,
-            "section": section or f"Chunk {chunk.ordinal + 1}", "page": chunk.page_number, "excerpt": chunk.content[:2200], "kind": "document_text", "embedding": chunk.embedding_json}, chunk.content))
+            "section": section or f"Chunk {chunk.ordinal + 1}", "page": chunk.page_number, "excerpt": chunk.content[:2200], "kind": "document_text"}, chunk.content))
     all_deadline_records = []
     for obl, doc, clause in obl_q.all():
         section = (clause.clause_ref or clause.heading) if clause else "Extracted provision"
         content = f"{obl.modality}: {obl.actor or 'Unspecified actor'} {obl.action}. Deadline: {obl.deadline_text or 'Not specified'}. Condition: {obl.condition_text or 'Not specified'}. Exception: {obl.exception_text or 'Not specified'}. Source: {obl.source_text}"
         record = {"id": obl.id, "document_id": doc.id, "document": doc.title, "filename": doc.filename,
             "section": section or "Extracted provision", "page": clause.page_number if clause else None, "excerpt": obl.source_text, "kind": "provision",
-            "modality": obl.modality, "deadline": obl.deadline_text, "deadline_date": obl.deadline_date, "actor": obl.actor, "action": obl.action, "embedding": obl.embedding_json}
+            "modality": obl.modality, "deadline": obl.deadline_text, "deadline_date": obl.deadline_date, "actor": obl.actor, "action": obl.action}
         candidates.append((record, content)); provision_records[obl.id] = record
         if obl.deadline_text: all_deadline_records.append(record)
 
-    query_embedding = embed_text_bedrock(query)
-    ranked = _hybrid_rank(query, candidates, query_embedding, 12)
-    for r in ranked:
-        r.pop("embedding", None)
+    ranked = bm25(query, candidates, 12)
     query_lower = query.lower()
     domain_pattern = None
     if any(k in query_lower for k in ["incident", "notification", "notify", "breach"]): domain_pattern = r"\b(incident|notify|notification|breach)\b"
@@ -231,12 +142,11 @@ def retrieve(db: Session, query: str, document_id: str | None = None) -> tuple[l
 def _tokens(s: str) -> set[str]:
     return set(terms(s))
 
-def cross_document_analysis(db: Session, current_doc: Document) -> list[Finding]:
+def cross_document_analysis(db: Session, current_doc: Document):
     # Conservative candidate generation: report differing deadlines for semantically similar
-    # provision text with deterministic severity classification.
+    # provision text as a review item, never as a legal conclusion.
     all_obls = db.query(Obligation, Document).join(Document, Obligation.document_id == Document.id).filter(Obligation.document_id != current_doc.id).all()
     pending_edges: set[tuple[str, str, str]] = set()
-    created_findings: list[Finding] = []
     for new in current_doc.obligations:
         new_terms = _tokens(new.action + " " + new.source_text)
         for old, old_doc in all_obls:
@@ -261,16 +171,6 @@ def cross_document_analysis(db: Session, current_doc: Document) -> list[Finding]
             if mismatch_kind:
                 new_value = new.deadline_text if different_deadline else new_pct.group(0)
                 old_value = old.deadline_text if different_deadline else old_pct.group(0)
-                severity = classify_finding_severity(
-                    mismatch_kind=mismatch_kind,
-                    left_text=new.source_text,
-                    right_text=old.source_text,
-                    left_value=new.deadline_value,
-                    left_unit=new.deadline_unit,
-                    right_value=old.deadline_value,
-                    right_unit=old.deadline_unit,
-                    overlap=overlap,
-                )
                 evidence = [
                     {"document_id": current_doc.id, "document": current_doc.title, "text": new.source_text, "deadline": new_value},
                     {"document_id": old_doc.id, "document": old_doc.title, "text": old.source_text, "deadline": old_value},
@@ -278,17 +178,9 @@ def cross_document_analysis(db: Session, current_doc: Document) -> list[Finding]
                 title = f"Potential {mismatch_kind} inconsistency: {new_value} vs {old_value}"
                 exists = next((f for f in db.query(Finding).filter(Finding.title == title).all() if current_doc.id in (f.document_ids or [])), None)
                 if not exists:
-                    finding = Finding(
-                        finding_type="POTENTIAL_INCONSISTENCY",
-                        severity=severity,
-                        title=title,
+                    db.add(Finding(finding_type="POTENTIAL_INCONSISTENCY", severity="REVIEW", title=title,
                         description="Related provisions contain different time limits or numeric commitments. This is a candidate for human review; party roles, scope, trigger definitions, precedence and exceptions have not been resolved.",
-                        document_ids=[current_doc.id, old_doc.id],
-                        evidence=evidence,
-                        confidence=round(overlap, 2),
-                    )
-                    db.add(finding)
-                    created_findings.append(finding)
+                        document_ids=[current_doc.id, old_doc.id], evidence=evidence, confidence=round(overlap, 2)))
                 edge_key = (f"provision:{new.id}", f"provision:{old.id}", "POTENTIALLY_INCONSISTENT_WITH")
                 edge = db.query(GraphEdge).filter_by(source_id=edge_key[0], target_id=edge_key[1], relation=edge_key[2]).first()
                 if not edge and edge_key not in pending_edges:
@@ -301,4 +193,3 @@ def cross_document_analysis(db: Session, current_doc: Document) -> list[Finding]
                 if not edge and edge_key not in pending_edges:
                     db.add(GraphEdge(source_id=edge_key[0], source_type="Document", target_id=edge_key[1], target_type="Document", relation=edge_key[2], provenance="TERM_OVERLAP", confidence=round(overlap, 2), review_status="UNVERIFIED"))
                     pending_edges.add(edge_key)
-    return created_findings

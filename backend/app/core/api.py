@@ -12,14 +12,6 @@ from app.core.db import get_db
 from app.core.models import User, Document, Clause, Chunk, Obligation, Finding, ChatMessage, GraphEdge
 from app.core.security import hash_password, verify_password, issue_token, current_user
 from app.core.document_engine import extract_document, classify_document, segment_document, make_chunks, extract_provisions, extract_entities, sha256
-from app.core.aws import (
-    bedrock_enabled,
-    enqueue_document_job,
-    generate_bedrock_answer,
-    get_storage,
-    queue_enabled,
-)
-from app.core.pipeline import process_document_bytes
 from app.core.analysis import retrieve, cross_document_analysis
 from app.core.graph import sync_workspace, graph_snapshot
 
@@ -32,16 +24,6 @@ class LoginBody(BaseModel):
 class ChatBody(BaseModel):
     message: str = Field(min_length=2, max_length=6000)
     document_id: str | None = None
-class PresignUploadBody(BaseModel):
-    filename: str = Field(min_length=1, max_length=255)
-    content_type: str = "application/octet-stream"
-    size_bytes: int | None = None
-    sha256: str | None = None
-class CompleteUploadBody(BaseModel):
-    document_id: str
-    s3_key: str
-    filename: str
-    sha256: str | None = None
 
 @router.post("/auth/login")
 def login(body: LoginBody, db: Session = Depends(get_db)):
@@ -58,80 +40,7 @@ def me(user: User = Depends(current_user)):
 def system_status(db: Session = Depends(get_db), user: User = Depends(current_user)):
     from app.core.graph import driver
     neo4j_ok = driver() is not None
-    storage = get_storage()
-    llm_mode = (
-        f"bedrock:{settings.BEDROCK_MODEL_ID}"
-        if bedrock_enabled()
-        else ("configured" if settings.LLM_API_KEY else "offline-evidence-mode")
-    )
-    return {
-        "database": "rds-pgvector" if settings.ENABLE_PGVECTOR else "connected",
-        "graph": "connected" if neo4j_ok else "postgresql-fallback",
-        "storage": storage.backend_name,
-        "queue": "sqs" if queue_enabled() else "inline-local",
-        "ocr": "textract-with-tesseract-fallback" if settings.USE_TEXTRACT else "tesseract-local",
-        "embeddings": settings.BEDROCK_EMBEDDING_MODEL_ID if settings.USE_BEDROCK else "bm25-only",
-        "alerts": "sns" if settings.SNS_TOPIC_ARN.strip() else "disabled",
-        "secrets": "aws-secrets-manager" if settings.AWS_SECRETS_MANAGER_SECRET_ID.strip() else "env",
-        "llm": llm_mode,
-        "external_ai_enabled": bool(settings.LLM_API_KEY or bedrock_enabled()),
-    }
-
-@router.post("/documents/upload/init")
-def init_presigned_upload(body: PresignUploadBody, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    filename = Path(body.filename).name
-    suffix = Path(filename).suffix.lower()
-    if suffix not in {".pdf", ".docx", ".txt", ".md", ".html", ".htm"}:
-        raise HTTPException(415, f"Unsupported format for {filename}. Use PDF, DOCX, TXT, MD or HTML.")
-    if body.size_bytes and body.size_bytes > settings.MAX_UPLOAD_MB * 1024 * 1024:
-        raise HTTPException(413, f"{filename} exceeds the {settings.MAX_UPLOAD_MB} MB limit")
-    if body.sha256:
-        existing = db.query(Document).filter_by(sha256=body.sha256).first()
-        if existing:
-            return {"duplicate": True, "document_id": existing.id, "filename": existing.filename, "status": existing.status}
-    doc_id = str(uuid.uuid4())
-    storage = get_storage()
-    key = storage.build_key(doc_id, filename)
-    presign = storage.create_presigned_upload_url(key, body.content_type)
-    return {"duplicate": False, "document_id": doc_id, "filename": filename, **presign}
-
-@router.post("/documents/upload/complete")
-def complete_presigned_upload(body: CompleteUploadBody, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    filename = Path(body.filename).name
-    suffix = Path(filename).suffix.lower()
-    if suffix not in {".pdf", ".docx", ".txt", ".md", ".html", ".htm"}:
-        raise HTTPException(415, f"Unsupported format for {filename}. Use PDF, DOCX, TXT, MD or HTML.")
-    existing = db.get(Document, body.document_id)
-    if existing:
-        return {"id": existing.id, "filename": existing.filename, "title": existing.title, "status": existing.status, "duplicate": True}
-    storage = get_storage()
-    data = storage.get_bytes(body.s3_key)
-    digest = body.sha256 or sha256(data)
-    dup = db.query(Document).filter_by(sha256=digest).first()
-    if dup:
-        return {"id": dup.id, "filename": dup.filename, "title": dup.title, "status": dup.status, "duplicate": True}
-    title = Path(filename).stem.replace("_", " ").replace("-", " ").strip().title()
-    doc = Document(
-        id=body.document_id,
-        filename=filename,
-        title=title,
-        document_type="UNCLASSIFIED",
-        sha256=digest,
-        file_path=f"s3://{settings.S3_BUCKET}/{body.s3_key}" if settings.S3_BUCKET else body.s3_key,
-        s3_key=body.s3_key,
-        source_text="",
-        page_count=1,
-        status="QUEUED" if queue_enabled() else "PROCESSING",
-        metadata_json={"format": suffix, "storage": storage.backend_name},
-    )
-    db.add(doc)
-    db.commit()
-    if queue_enabled():
-        job_id = enqueue_document_job({"document_id": doc.id, "s3_key": body.s3_key, "filename": filename, "sha256": digest})
-        doc.job_id = job_id
-        db.commit()
-        return {"id": doc.id, "filename": doc.filename, "title": doc.title, "status": "QUEUED", "job_id": job_id, "duplicate": False}
-    return process_document_bytes(db, doc, data)
+    return {"database": "connected", "graph": "connected" if neo4j_ok else "postgresql-fallback", "llm": "configured" if settings.LLM_API_KEY else "offline-evidence-mode", "external_ai_enabled": bool(settings.LLM_API_KEY)}
 
 async def _save_upload(file: UploadFile, db: Session) -> dict:
     filename = Path(file.filename or "document").name
@@ -146,38 +55,49 @@ async def _save_upload(file: UploadFile, db: Session) -> dict:
     existing = db.query(Document).filter_by(sha256=digest).first()
     if existing:
         return {"id": existing.id, "filename": existing.filename, "title": existing.title, "status": existing.status, "duplicate": True}
-
-    doc_id = str(uuid.uuid4())
-    storage = get_storage()
-    key = storage.build_key(doc_id, filename)
-    stored_location = storage.put_bytes(key, data, content_type=file.content_type, metadata={"sha256": digest})
-    title = Path(filename).stem.replace("_", " ").replace("-", " ").strip().title()
-    doc = Document(
-        id=doc_id,
-        filename=filename,
-        title=title,
-        document_type="UNCLASSIFIED",
-        sha256=digest,
-        file_path=stored_location,
-        s3_key=key if storage.backend_name == "s3" else None,
-        source_text="",
-        page_count=1,
-        status="QUEUED" if queue_enabled() else "PROCESSING",
-        metadata_json={"format": suffix, "storage": storage.backend_name},
-    )
-    db.add(doc)
-    db.commit()
-
-    if queue_enabled():
-        job_id = enqueue_document_job({"document_id": doc.id, "s3_key": doc.s3_key or key, "filename": filename, "sha256": digest})
-        doc.job_id = job_id
-        db.commit()
-        return {"id": doc.id, "filename": doc.filename, "title": doc.title, "status": "QUEUED", "job_id": job_id, "duplicate": False}
-
     try:
-        return process_document_bytes(db, doc, data)
-    except ValueError as exc:
-        raise HTTPException(422, str(exc))
+        text, pages = extract_document(data, filename)
+    except Exception as exc:
+        raise HTTPException(422, f"Could not read {filename}: {exc}")
+    if len(text.strip()) < 30:
+        raise HTTPException(422, f"{filename} contains insufficient readable text")
+    os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
+    doc_id = str(uuid.uuid4())
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", filename)[:180]
+    file_path = str(Path(settings.UPLOAD_DIR) / f"{doc_id}_{safe_name}")
+    Path(file_path).write_bytes(data)
+    title = Path(filename).stem.replace("_", " ").replace("-", " ").strip().title()
+    doc = Document(id=doc_id, filename=filename, title=title, document_type=classify_document(filename, text), sha256=digest, file_path=file_path, source_text=text, page_count=pages, status="PROCESSING", metadata_json={"format": suffix, "characters": len(text)})
+    db.add(doc); db.flush()
+    raw_clauses = segment_document(text)
+    clause_rows = []
+    for i, item in enumerate(raw_clauses):
+        row = Clause(document_id=doc.id, clause_ref=item.get("clause_ref"), heading=item.get("heading"), body=item.get("body", "").strip(), page_number=item.get("page"), ordinal=i, clause_type=item.get("clause_type", "PROVISION"), start_char=item.get("start", 0), end_char=item.get("end", 0))
+        db.add(row); clause_rows.append(row)
+    db.flush()
+    clause_by_ref = {c.clause_ref: c for c in clause_rows if c.clause_ref}
+    for row in clause_rows:
+        if row.clause_ref and "." in row.clause_ref:
+            parent_ref = row.clause_ref.rsplit(".", 1)[0]
+            if parent_ref in clause_by_ref: row.parent_clause_id = clause_by_ref[parent_ref].id
+    for item in make_chunks(text):
+        parent_clause = next((c for c in clause_rows if c.start_char <= item["start"] < max(c.end_char, c.start_char + 1)), None)
+        db.add(Chunk(document_id=doc.id, clause_id=parent_clause.id if parent_clause else None, content=item["content"], page_number=item.get("page"), start_char=item["start"], end_char=item["end"], ordinal=item["ordinal"]))
+    provisions = extract_provisions(raw_clauses)
+    for p in provisions:
+        ci = p.pop("clause_index", 0)
+        p.pop("review_required", None)
+        db.add(Obligation(document_id=doc.id, clause_id=clause_rows[ci].id if ci < len(clause_rows) else None, **p, review_required=True))
+    doc.status = "PROCESSED"; doc.processed_at = datetime.utcnow()
+    db.flush()
+    entities = extract_entities(text)
+    for entity in entities:
+        edge = GraphEdge(source_id=f"doc:{doc.id}", source_type="Document", target_id=f"entity:{entity.lower()}", target_type="Entity", relation="MENTIONS", provenance="EXTRACTED_ENTITY", confidence=0.65, review_status="UNVERIFIED", metadata_json={"entity": entity})
+        db.add(edge)
+    cross_document_analysis(db, doc)
+    db.commit()
+    graph_synced = sync_workspace(db)
+    return {"id": doc.id, "filename": doc.filename, "title": doc.title, "document_type": doc.document_type, "status": doc.status, "pages": pages, "clauses": len(clause_rows), "chunks": len(make_chunks(text)), "provisions": len(provisions), "entities": len(entities), "graph_synced": graph_synced, "duplicate": False}
 
 @router.post("/documents/upload")
 async def upload_documents(files: list[UploadFile] = File(...), db: Session = Depends(get_db), user: User = Depends(current_user)):
@@ -210,13 +130,14 @@ def document_detail(document_id: str, db: Session = Depends(get_db), user: User 
 def delete_document(document_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
     d = db.get(Document, document_id)
     if not d: raise HTTPException(404, "Document not found")
-    path_to_delete = d.s3_key or d.file_path
+    path = d.file_path
     related_ids = [f"doc:{d.id}"] + [f"provision:{o.id}" for o in d.obligations] + [f"clause:{c.id}" for c in d.clauses]
     db.query(GraphEdge).filter((GraphEdge.source_id.in_(related_ids)) | (GraphEdge.target_id.in_(related_ids))).delete(synchronize_session=False)
     for finding in db.query(Finding).all():
         if d.id in (finding.document_ids or []): db.delete(finding)
     db.delete(d); db.commit()
-    get_storage().delete(path_to_delete)
+    try: Path(path).unlink(missing_ok=True)
+    except OSError: pass
     return {"deleted": True, "id": document_id}
 
 @router.get("/dashboard/overview")
@@ -298,23 +219,12 @@ def _offline_answer(question: str, evidence: list[dict]) -> str:
 @router.post("/copilot/message")
 async def copilot(body: ChatBody, db: Session = Depends(get_db), user: User = Depends(current_user)):
     evidence, _ = retrieve(db, body.message, body.document_id)
-    answer = None
-    provider = "local-evidence-engine"
-    if evidence:
-        bedrock_answer = generate_bedrock_answer(body.message, evidence)
-        if bedrock_answer:
-            answer = bedrock_answer
-            provider = "bedrock"
-        else:
-            llm_answer = await _llm_answer(body.message, evidence)
-            if llm_answer:
-                answer = llm_answer
-                provider = "configured-llm"
-    if not answer:
-        answer = _offline_answer(body.message, evidence)
+    answer = await _llm_answer(body.message, evidence) if evidence else None
+    provider = "configured-llm" if answer else "local-evidence-engine"
+    if not answer: answer = _offline_answer(body.message, evidence)
     citations = [{"source_id": e["id"], "document": e["document"], "filename": e["filename"], "section": e["section"], "page": e.get("page"), "excerpt": e["excerpt"], "kind": e["kind"]} for e in evidence]
     db.add(ChatMessage(role="user", content=body.message, citations=[])); db.add(ChatMessage(role="assistant", content=answer, citations=citations)); db.commit()
-    return {"response": answer, "citations": citations, "provider": provider, "evidence_count": len(citations), "graph_context_used": any(e.get("kind") == "graph_relationship" for e in evidence), "limitations": [] if provider in {"configured-llm", "bedrock"} else ["Offline evidence synthesis is not unrestricted natural-language reasoning.", "Legal applicability and consequences require source verification and qualified review."]}
+    return {"response": answer, "citations": citations, "provider": provider, "evidence_count": len(citations), "graph_context_used": any(e.get("kind") == "graph_relationship" for e in evidence), "limitations": [] if provider == "configured-llm" else ["Offline evidence synthesis is not unrestricted natural-language reasoning.", "Legal applicability and consequences require source verification and qualified review."]}
 
 @router.get("/copilot/history")
 def chat_history(limit: int = 50, db: Session = Depends(get_db), user: User = Depends(current_user)):
