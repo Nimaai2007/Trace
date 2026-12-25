@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import './fonts.css';
 import './globals.css';
 import { AuthProvider } from '@/context/AuthContext';
+import { ServerWakeNotice } from '@/components/ui/server-wake-notice';
 
 export const metadata: Metadata = {
   title: 'TRACE | Traceable Reasoning & Compliance Engine',
@@ -24,6 +25,7 @@ export default function RootLayout({
       <body className='min-h-screen antialiased' suppressHydrationWarning>
         <AuthProvider>
           {children}
+          <ServerWakeNotice />
         </AuthProvider>
       </body>
     </html>

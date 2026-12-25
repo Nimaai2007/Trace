@@ -27,7 +27,7 @@ function ThreadArt() {
 }
 
 export default function LoginPage() {
-  const [email, setEmail] = useState('admin@trace.com'); const [password, setPassword] = useState('TRACE@123456'); const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
+  const [email, setEmail] = useState(''); const [password, setPassword] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
   const { login } = useAuth(); const router = useRouter()
   async function submit(e: FormEvent) {
     e.preventDefault()
@@ -61,8 +61,8 @@ export default function LoginPage() {
           <h2 className="font-display text-4xl font-medium">Sign in</h2>
           <p className="mt-2 text-sm text-ink-soft">Use your local workspace credentials.</p>
           <form onSubmit={submit} className="mt-8 space-y-5">
-            <label className="block text-sm font-semibold">Email<input required type="email" value={email} onChange={e => setEmail(e.target.value)} className={field} /></label>
-            <label className="block text-sm font-semibold">Password<input required type="password" value={password} onChange={e => setPassword(e.target.value)} className={field} /></label>
+            <label className="block text-sm font-semibold">Email<input required type="email" autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} className={field} /></label>
+            <label className="block text-sm font-semibold">Password<input required type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} className={field} /></label>
             {error && <p role="alert" className="animate-rise rounded-[10px] bg-critical-surface px-4 py-3 text-sm font-medium text-critical">{error}</p>}
             <button disabled={busy} className="btn btn-primary !h-12 w-full"><LockKeyhole size={16} aria-hidden="true" />{busy ? 'Signing in…' : 'Continue'}</button>
           </form>

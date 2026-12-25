@@ -1,4 +1,22 @@
-const API = process.env.NEXT_PUBLIC_API_URL || '/api/v1'
+const API = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1').replace(/\/+$/, '')
+const WAKEUP_DELAY_MS = 5000
+
+let nextRequestId = 1
+const slowRequests = new Set<number>()
+const wakeupListeners = new Set<(wakingUp: boolean) => void>()
+
+function notifyWakeup() {
+  const wakingUp = slowRequests.size > 0
+  wakeupListeners.forEach(listener => listener(wakingUp))
+}
+
+export function subscribeServerWakeup(listener: (wakingUp: boolean) => void): () => void {
+  wakeupListeners.add(listener)
+  listener(slowRequests.size > 0)
+  return () => {
+    wakeupListeners.delete(listener)
+  }
+}
 
 export interface UserProfile {
   id: string
@@ -188,15 +206,44 @@ export interface CopilotResponse {
   limitations: string[]
 }
 
+function formatErrorDetail(detail: unknown, status: number): string {
+  if (typeof detail === 'string' && detail.trim()) return detail
+  if (Array.isArray(detail) && detail.length > 0) {
+    const first = detail[0] as { msg?: unknown }
+    if (typeof first?.msg === 'string' && first.msg.trim()) return first.msg
+  }
+  return `Request failed (${status})`
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = typeof window !== 'undefined' ? localStorage.getItem('trace_token') : null
   const headers = new Headers(init.headers)
   if (token) headers.set('Authorization', `Bearer ${token}`)
   if (!(init.body instanceof FormData) && init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
-  const res = await fetch(`${API}${path}`, { ...init, headers, cache: 'no-store' })
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`)
-  return data as T
+
+  const requestId = nextRequestId++
+  const wakeupTimer = typeof window !== 'undefined'
+    ? window.setTimeout(() => {
+        slowRequests.add(requestId)
+        notifyWakeup()
+      }, WAKEUP_DELAY_MS)
+    : undefined
+
+  try {
+    let res: Response
+    try {
+      res = await fetch(`${API}${path}`, { ...init, headers, cache: 'no-store' })
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err
+      throw new Error('Unable to reach the server. Please check that the backend is running and try again.')
+    }
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(formatErrorDetail((data as { detail?: unknown }).detail, res.status))
+    return data as T
+  } finally {
+    if (wakeupTimer !== undefined) window.clearTimeout(wakeupTimer)
+    if (slowRequests.delete(requestId)) notifyWakeup()
+  }
 }
 export const api = {
   request,

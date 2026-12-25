@@ -134,6 +134,27 @@ TRACE preserves source text and citations, but automated extraction is a candida
 
 Offline Copilot is a local evidence retrieval and synthesis assistant, not a general-purpose language model. It can retrieve and summarize source passages, but complex legal consequences, jurisdictional analysis and drafting decisions require an appropriately configured model and qualified human review. TRACE does not treat sample documents as law.
 
+## Deploying (Render + Vercel)
+
+TRACE runs with the FastAPI backend as the single API server:
+
+- **Backend (Render)**: Deploy `backend/` using `backend/Dockerfile`. Render provides `PORT` automatically and the container binds to `${PORT:-8000}`. When `RENDER` is set, the backend refuses to start if `SECRET_KEY` or `ADMIN_PASSWORD` is left at its default value.
+- **Frontend (Vercel)**: `vercel.json` deploys only the `frontend/` Next.js app and rewrites all routes to it. The browser calls the FastAPI backend directly via `NEXT_PUBLIC_API_URL`.
+
+### Key environment variables
+
+| Service | Variable | Default | Notes |
+|---|---|---|---|
+| Frontend | `NEXT_PUBLIC_API_URL` | `http://localhost:8000/api/v1` | Public URL of the FastAPI `/api/v1` base endpoint (e.g. `https://<render-app>.onrender.com/api/v1`). |
+| Backend | `DATABASE_URL` | Local Compose URL | `postgres://` and `postgresql://` values are automatically converted to `postgresql+psycopg://`. |
+| Backend | `ALLOWED_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Comma-separated CORS origins allowed to call the API (include your Vercel deployment URL). |
+| Backend | `SECRET_KEY` | Placeholder | Required non-default secret when `RENDER` is set. |
+| Backend | `ADMIN_EMAIL` | `admin@trace.com` | Initial administrator email created on first startup. |
+| Backend | `ADMIN_PASSWORD` | Placeholder | Required non-default password (min 12 chars) when `RENDER` is set. |
+| Backend | `NEO4J_URI` | *(empty)* | Optional. When empty, Neo4j is skipped and the PostgreSQL graph mirror is used. |
+| Backend | `RENDER` | *(unset)* | Set automatically by Render; enforces non-default `SECRET_KEY` and `ADMIN_PASSWORD`. |
+| Backend | `PORT` | `8000` | Set automatically by Render; used by `backend/Dockerfile`. |
+
 ## Development
 
 Backend (Python 3.12 recommended):
@@ -147,7 +168,7 @@ pytest -q
 uvicorn app.main:app --reload --port 8000
 ```
 
-The backend expects PostgreSQL and Neo4j settings in the environment. Docker Compose is the recommended complete local setup.
+The backend expects PostgreSQL settings in the environment (`NEO4J_URI` is optional and empty by default). Docker Compose is the recommended complete local setup and starts local PostgreSQL and Neo4j containers.
 
 Frontend:
 
@@ -157,7 +178,7 @@ npm ci
 npm run dev
 ```
 
-Set `BACKEND_API_URL=http://localhost:8000/api/v1` for the Next.js API proxy when running the frontend outside Docker.
+Set `NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1` (also the default) so the browser calls the FastAPI backend directly.
 
 ## Project structure
 
@@ -171,9 +192,11 @@ TRACE/
 ├── frontend/
 │   ├── src/app/              # Workspace routes
 │   ├── src/components/       # Shared interface
+│   ├── src/lib/api.ts        # Direct FastAPI client
 │   └── Dockerfile
 ├── samples/test-pack/        # Fictional test contracts and policies
 ├── docker-compose.yml
+├── vercel.json
 └── .env.example
 ```
 

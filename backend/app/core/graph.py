@@ -8,6 +8,8 @@ _driver = None
 
 def driver():
     global _driver
+    if not (settings.NEO4J_URI or "").strip():
+        return None
     if _driver is None:
         candidate = None
         try:
