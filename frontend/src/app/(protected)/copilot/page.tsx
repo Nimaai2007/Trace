@@ -14,6 +14,35 @@ const suggestedPrompts = [
   'What evidence supports the open conflicts in this workspace?',
 ]
 
+function createMessageId() {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `trace-${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+function renderInlineMarkdown(text: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g)
+  return parts.map((part, index) => (
+    part.startsWith('**') && part.endsWith('**')
+      ? <strong key={index}>{part.slice(2, -2)}</strong>
+      : <span key={index}>{part}</span>
+  ))
+}
+
+function SafeMarkdown({ text }: { text: string }) {
+  return (
+    <div className="space-y-2 break-words text-[15px] leading-7">
+      {text.split('\n').map((line, index) => {
+        if (!line.trim()) return <div key={index} className="h-1" />
+        if (line.startsWith('> ')) return <blockquote key={index} className="exhibit quote px-4 py-2">{renderInlineMarkdown(line.slice(2))}</blockquote>
+        if (/^[-*] /.test(line)) return <div key={index} className="pl-4">• {renderInlineMarkdown(line.replace(/^[-*] /, ''))}</div>
+        if (/^\d+\.\s/.test(line)) return <div key={index} className="pl-4">{renderInlineMarkdown(line)}</div>
+        return <p key={index}>{renderInlineMarkdown(line)}</p>
+      })}
+    </div>
+  )
+}
+
 export default function Copilot() {
   const [messages, setMessages] = useState<CopilotMessage[]>([])
   const [value, setValue] = useState('')
@@ -22,6 +51,7 @@ export default function Copilot() {
   const [error, setError] = useState('')
   const [citationError, setCitationError] = useState('')
   const [openingCitation, setOpeningCitation] = useState<string | null>(null)
+  const [visibleSources, setVisibleSources] = useState<Record<string, number>>({})
   const bottom = useRef<HTMLDivElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
   const router = useRouter()
@@ -46,20 +76,21 @@ export default function Copilot() {
   async function sendMessage(message: string) {
     const question = message.trim()
     if (!question || busy) return
-    setValue('')
     setError('')
-    setMessages(current => [...current, { id: crypto.randomUUID(), role: 'user', content: question, citations: [], created_at: new Date().toISOString() }])
+    setMessages(current => [...current, { id: createMessageId(), role: 'user', content: question, citations: [], created_at: new Date().toISOString() }])
     setBusy(true)
     try {
       const response = await api.ask(question)
       setMessages(current => [...current, {
-        id: crypto.randomUUID(),
+        id: createMessageId(),
         role: 'assistant',
         content: response.response,
         citations: response.citations,
         created_at: new Date().toISOString(),
       }])
+      setValue('')
     } catch (cause) {
+      setValue(question)
       setError(cause instanceof Error ? cause.message : 'Unable to send message')
     } finally {
       setBusy(false)
@@ -158,13 +189,13 @@ export default function Copilot() {
                 <span className="hidden sm:block"><TraceMark size={34} /></span>
                 <div className="min-w-0 flex-1">
                   <div className="panel rounded-tl-md px-5 py-4">
-                    <p className="whitespace-pre-wrap break-words text-[15px] leading-7">{message.content}</p>
+                    <SafeMarkdown text={message.content} />
                   </div>
                   {message.citations.length > 0 && (
                     <div className="mt-4">
                       <h3 className="mb-2 text-sm font-semibold text-secondary">Sources</h3>
                       <div className="grid gap-3 sm:grid-cols-2">
-                        {message.citations.map((citation, index) => {
+                        {message.citations.slice(0, visibleSources[message.id] ?? 6).map((citation, index) => {
                           const citationKey = `${message.id}-${citation.source_id}-${index}`
                           return (
                             <button
@@ -188,6 +219,15 @@ export default function Copilot() {
                           )
                         })}
                       </div>
+                      {message.citations.length > (visibleSources[message.id] ?? 6) && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost mt-3"
+                          onClick={() => setVisibleSources(current => ({ ...current, [message.id]: message.citations.length }))}
+                        >
+                          Show more
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

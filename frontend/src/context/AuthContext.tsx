@@ -1,6 +1,6 @@
 'use client'
 import React, { createContext, useContext, useEffect, useState } from 'react'
-import { api, type UserProfile } from '@/lib/api'
+import { ApiError, api, type UserProfile } from '@/lib/api'
 
 interface AuthContextValue { user: UserProfile | null; loading: boolean; login: (email: string, password: string) => Promise<void>; logout: () => void }
 const AuthContext = createContext<AuthContextValue>({ user: null, loading: true, login: async () => {}, logout: () => {} })
@@ -13,7 +13,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!token) { setLoading(false); return }
     api.me()
       .then(setUser)
-      .catch(() => { localStorage.removeItem('trace_token'); setUser(null) })
+      .catch((cause: unknown) => {
+        if (cause instanceof ApiError && cause.status === 401) {
+          localStorage.removeItem('trace_token')
+          setUser(null)
+        }
+      })
       .finally(() => setLoading(false))
   }, [])
   const login = async (email: string, password: string) => {

@@ -115,7 +115,10 @@ export default function Findings() {
               const status = event.target.value
               try {
                 await api.updateFinding(finding.id, status)
-                await load()
+                setData(current => current ? {
+                  ...current,
+                  items: current.items.map(item => item.id === finding.id ? { ...item, status } : item),
+                } : current)
               } catch (cause) {
                 setError(cause instanceof Error ? cause.message : 'Unable to update finding')
               }

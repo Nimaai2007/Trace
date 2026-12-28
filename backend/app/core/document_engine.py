@@ -28,7 +28,7 @@ def extract_document(data: bytes, filename: str) -> tuple[str, int]:
                         pass
                 pages.append(f"\n[PAGE:{i + 1}]\n{page_text.strip()}")
             page_count = len(pdf)
-        text = "\n".join(pages).strip()
+        text = "\n".join(pages).replace("\r\n", "\n").replace("\r", "\n").strip()
         if len(text) < 40:
             raise ValueError("PDF contains little or no readable text. Check whether the scan is legible and ensure OCR is available in the container.")
         return text, page_count
@@ -52,13 +52,13 @@ def extract_document(data: bytes, filename: str) -> tuple[str, int]:
                 parts.append(f"\n[TABLE {table_index}]")
                 for row in block.rows:
                     parts.append(" | ".join(cell.text.strip().replace("\n", " / ") for cell in row.cells))
-        return "\n".join(parts).strip(), 1
+        return "\n".join(parts).replace("\r\n", "\n").replace("\r", "\n").strip(), 1
     raw = data.decode("utf-8-sig", errors="replace")
     if ext in {".html", ".htm"}:
         soup = BeautifulSoup(raw, "html.parser")
         for tag in soup(["script", "style", "noscript"]): tag.decompose()
         raw = soup.get_text("\n", strip=True)
-    return raw.strip(), 1
+    return raw.replace("\r\n", "\n").replace("\r", "\n").strip(), 1
 
 
 def sha256(data: bytes) -> str:
@@ -92,9 +92,12 @@ def classify_document(filename: str, text: str) -> str:
 
 
 def _page_for(text: str, offset: int) -> int | None:
-    prefix = text[:offset]
-    found = re.findall(r"\[PAGE:(\d+)\]", prefix)
-    return int(found[-1]) if found else None
+    found = [
+        (match.start(), int(match.group(1)))
+        for match in re.finditer(r"\[PAGE:(\d+)\]", text)
+        if match.start() <= offset
+    ]
+    return found[-1][1] if found else None
 
 
 def segment_document(text: str) -> list[dict[str, Any]]:
@@ -104,7 +107,7 @@ def segment_document(text: str) -> list[dict[str, Any]]:
     clauses: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
     offset = 0
-    heading_re = re.compile(r"^\s*(\d+(?:\.\d+){0,5}[.)]?|[A-Z][.)]|\([a-z0-9ivx]+\))\s+(.{2,1200})$")
+    heading_re = re.compile(r"^\s*(\d+(?:\.\d+){0,5}[.)]?|\([a-z0-9ivx]+\))\s+(.{2,1200})$")
     for line in lines:
         stripped = line.strip()
         if not stripped or re.fullmatch(r"\[PAGE:\d+\]", stripped):
@@ -161,39 +164,69 @@ def make_chunks(text: str, max_chars: int = 1100, overlap: int = 140) -> list[di
 
 
 def _deadline(sentence: str) -> tuple[str | None, int | None, str | None]:
+    number_words = {
+        "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+        "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
+        "fourteen": 14, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40,
+        "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+        "hundred": 100,
+    }
+
+    def number_value(token: str) -> int:
+        token = token.lower().replace("\u2011", "-").replace("\u2013", "-")
+        if token.isdigit():
+            return int(token)
+        hyphen_parts = token.split("-")
+        if len(hyphen_parts) == 2:
+            return number_words.get(hyphen_parts[0], 0) + number_words.get(hyphen_parts[1], 0)
+        words = token.split()
+        if len(words) == 2:
+            return number_words.get(words[0], 0) + number_words.get(words[1], 0)
+        return number_words.get(token, 0)
+
+    number = r"(?:\d+|(?:[a-z]+(?:[- ][a-z]+)?))"
     patterns = [
-        r"within\s+(?:[a-z-]+\s+)*\(?([0-9]+)\)?\s*(?:business|calendar)?\s*(hours?|hrs?|days?|weeks?|months?)",
-        r"no later than\s+(?:[a-z-]+\s+)*\(?([0-9]+)\)?\s*(?:business|calendar)?\s*(hours?|hrs?|days?|weeks?|months?)",
-        r"at least\s+(?:[a-z-]+\s+)*\(?([0-9]+)\)?\s*(?:business|calendar)?\s*(hours?|hrs?|days?|weeks?|months?)",
-        r"not less than\s+(?:[a-z-]+\s+)*\(?([0-9]+)\)?\s*(?:business|calendar)?\s*(hours?|hrs?|days?|weeks?|months?)",
+        rf"\bwithin\s+\(?({number})\)?\s*(?:business|working|calendar)?\s*(hours?|hrs?|days?|weeks?|months?)\b",
+        rf"\b(?:no later than|at least|not less than)\s+\(?({number})\)?\s*(?:business|working|calendar)?\s*(hours?|hrs?|days?|weeks?|months?)\b",
+        rf"\b({number})\s+(?:business|working|calendar)?\s*(days?|weeks?|months?|hours?|hrs?)['\u2019]?\s*(?:notice|prior notice)\b",
+        rf"\b(?:no later than|by)\s+(?:the\s+)?(\d{{1,2}})(?:st|nd|rd|th)?\s+day\b",
     ]
     for pattern in patterns:
         m = re.search(pattern, sentence, re.I)
         if m:
-            unit = m.group(2).lower().rstrip("s")
-            if unit in {"hr", "hrs"}: unit = "hour"
-            if unit == "day": value = int(m.group(1))
-            elif unit == "hour": value = int(m.group(1))
-            elif unit == "week": value = int(m.group(1)) * 7
-            elif unit == "month": value = int(m.group(1)) * 30
-            else: value = int(m.group(1))
+            number_token = m.group(1)
+            unit = m.group(2).lower().rstrip("s") if m.lastindex and m.lastindex >= 2 else "day"
+            value = number_value(number_token)
+            if not value:
+                continue
+            if unit in {"hr", "hrs"}:
+                unit = "hour"
+            if unit == "week":
+                value *= 7
+            elif unit == "month":
+                value *= 30
             return m.group(0), value, unit
     return None, None, None
 
 
 def _absolute_deadline(sentence: str) -> str | None:
     months = r"January|February|March|April|May|June|July|August|September|October|November|December"
+    short_months = r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec"
     candidates = [
         rf"\b(?:by|on or before|no later than)\s+(\d{{4}}-\d{{2}}-\d{{2}})\b",
         rf"\b(?:by|on or before|no later than)\s+(\d{{1,2}}\s+(?:{months})\s+\d{{4}})\b",
+        rf"\b(?:by|on or before|no later than)\s+(\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{months}|{short_months})\s+\d{{4}})\b",
+        rf"\b(?:by|on or before|no later than)\s+(\d{{1,2}}\s+(?:{months}|{short_months})\s+\d{{4}})\b",
         rf"\b(?:by|on or before|no later than)\s+((?:{months})\s+\d{{1,2}},?\s+\d{{4}})\b",
+        rf"\b(?:by|on or before|no later than)\s+((?:{short_months})\s+\d{{1,2}},?\s+\d{{4}})\b",
     ]
     from datetime import datetime
     for pattern in candidates:
         match = re.search(pattern, sentence, re.I)
         if not match: continue
         value = match.group(1).strip()
-        for fmt in ("%Y-%m-%d", "%d %B %Y", "%B %d, %Y", "%B %d %Y"):
+        value = re.sub(r"(?<=\d)(st|nd|rd|th)\b", "", value, flags=re.I)
+        for fmt in ("%Y-%m-%d", "%d %B %Y", "%d %b %Y", "%B %d, %Y", "%B %d %Y", "%b %d, %Y", "%b %d %Y"):
             try: return datetime.strptime(value, fmt).date().isoformat()
             except ValueError: pass
     return None
@@ -211,9 +244,15 @@ def extract_provisions(clauses: list[dict[str, Any]]) -> list[dict[str, Any]]:
             modality = None
             if re.search(r"\b(must not|shall not|may not|prohibited|is forbidden)\b", s, re.I): modality = "PROHIBITION"
             elif re.search(r"\b(shall|must|required to|is obligated to|will)\b", s, re.I): modality = "OBLIGATION"
-            elif re.search(r"\b(may|is permitted to|is entitled to|can)\b", s, re.I): modality = "PERMISSION"
+            elif (re.search(r"\bis permitted to\b", s, re.I)
+                  or re.search(r"\bis entitled to\b", s, re.I)
+                  or re.search(r"\bcan\b", s, re.I)
+                  or re.search(r"\bmay\b", s)):
+                modality = "PERMISSION"
             if not modality: continue
-            modal_match = re.search(r"\b(?:must not|shall not|may not|is forbidden|prohibited|is permitted to|is entitled to|required to|is obligated to|shall|must|will|may|can)\b", s, re.I)
+            modal_match = re.search(r"\b(?:must not|shall not|may not|is forbidden|prohibited|is permitted to|is entitled to|required to|is obligated to|shall|must|will|can)\b", s, re.I)
+            if not modal_match:
+                modal_match = re.search(r"\bmay\b", s)
             actor = s[:modal_match.start()].strip(" ,;:") if modal_match else None
             actor = actor[-120:] if actor else None
             deadline_text, deadline_value, deadline_unit = _deadline(s)

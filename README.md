@@ -119,6 +119,14 @@ docker compose down -v
 
 Do not use `-v` unless you intend to erase the database, graph and uploaded files.
 
+## Troubleshooting
+
+### Postgres password no longer works
+
+Docker initializes a PostgreSQL volume only on its first start. If `POSTGRES_PASSWORD` has changed since the volume was created, PostgreSQL keeps the original password and authentication fails. This commonly produces `password authentication failed`.
+
+Keep the password in `.env` consistent with the existing volume, or remove the old database volume only if you intentionally want to erase the workspace. Stop services with `docker compose down`, then recreate the stack only after you have chosen the matching password. Never commit `.env` or real credentials.
+
 ## Authentication and security notes
 
 - Authentication is local to this application. No Firebase or external identity provider is used.

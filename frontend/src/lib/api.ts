@@ -206,6 +206,16 @@ export interface CopilotResponse {
   limitations: string[]
 }
 
+export class ApiError extends Error {
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
 function formatErrorDetail(detail: unknown, status: number): string {
   if (typeof detail === 'string' && detail.trim()) return detail
   if (Array.isArray(detail) && detail.length > 0) {
@@ -222,7 +232,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!(init.body instanceof FormData) && init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
 
   const requestId = nextRequestId++
-  const wakeupTimer = typeof window !== 'undefined'
+  const showWakeup = !path.startsWith('/documents/upload') && !path.startsWith('/copilot/message')
+  const wakeupTimer = typeof window !== 'undefined' && showWakeup
     ? window.setTimeout(() => {
         slowRequests.add(requestId)
         notifyWakeup()
@@ -235,10 +246,16 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       res = await fetch(`${API}${path}`, { ...init, headers, cache: 'no-store' })
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') throw err
-      throw new Error('Unable to reach the server. Please check that the backend is running and try again.')
+      throw new ApiError('Unable to reach the server. Please check that the backend is running and try again.', 0)
     }
     const data = await res.json().catch(() => ({}))
-    if (!res.ok) throw new Error(formatErrorDetail((data as { detail?: unknown }).detail, res.status))
+    if (!res.ok) {
+      if (res.status === 401 && path !== '/auth/login') {
+        localStorage.removeItem('trace_token')
+        if (window.location.pathname !== '/login') window.location.assign('/login')
+      }
+      throw new ApiError(formatErrorDetail((data as { detail?: unknown }).detail, res.status), res.status)
+    }
     return data as T
   } finally {
     if (wakeupTimer !== undefined) window.clearTimeout(wakeupTimer)

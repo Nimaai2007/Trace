@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc
@@ -13,10 +14,11 @@ from app.core.models import User, Document, Clause, Chunk, Obligation, Finding, 
 from app.core.security import verify_password, issue_token, current_user
 from app.core.document_engine import extract_document, classify_document, segment_document, make_chunks, extract_provisions, extract_entities, sha256
 from app.core.analysis import retrieve, cross_document_analysis
-from app.core.graph import sync_workspace, graph_snapshot
+from app.core.graph import sync_workspace, graph_snapshot, delete_document_nodes
 
 log = logging.getLogger(__name__)
 router = APIRouter()
+PAGE_MARKER_RE = re.compile(r"\[PAGE:\d+\]\s*")
 
 class LoginBody(BaseModel):
     email: str
@@ -42,12 +44,12 @@ def system_status(db: Session = Depends(get_db), user: User = Depends(current_us
     neo4j_ok = driver() is not None
     return {"database": "connected", "graph": "connected" if neo4j_ok else "postgresql-fallback", "llm": "configured" if settings.LLM_API_KEY else "offline-evidence-mode", "external_ai_enabled": bool(settings.LLM_API_KEY)}
 
-async def _save_upload(file: UploadFile, db: Session) -> dict:
+def _save_upload(file: UploadFile, db: Session) -> dict:
     filename = Path(file.filename or "document").name
     suffix = Path(filename).suffix.lower()
     if suffix not in {".pdf", ".docx", ".txt", ".md", ".html", ".htm"}:
         raise HTTPException(415, f"Unsupported format for {filename}. Use PDF, DOCX, TXT, MD or HTML.")
-    data = await file.read()
+    data = file.file.read()
     if not data: raise HTTPException(400, f"{filename} is empty")
     if len(data) > settings.MAX_UPLOAD_MB * 1024 * 1024:
         raise HTTPException(413, f"{filename} exceeds the {settings.MAX_UPLOAD_MB} MB limit")
@@ -107,20 +109,24 @@ async def _save_upload(file: UploadFile, db: Session) -> dict:
         try: target_path.unlink(missing_ok=True)
         except OSError: pass
         raise
-    graph_synced = sync_workspace(db)
     return {"id": doc.id, "filename": doc.filename, "title": doc.title, "document_type": doc.document_type, "status": doc.status, "pages": pages, "clauses": len(clause_rows), "chunks": len(chunks), "provisions": len(provisions), "entities": len(entities), "graph_synced": graph_synced, "duplicate": False}
 
 @router.post("/documents/upload")
 async def upload_documents(files: list[UploadFile] = File(...), db: Session = Depends(get_db), user: User = Depends(current_user)):
     if len(files) > 30: raise HTTPException(413, "Upload up to 30 files per batch")
-    results, errors = [], []
-    for file in files:
-        try: results.append(await _save_upload(file, db))
-        except HTTPException as exc: errors.append({"filename": file.filename, "error": exc.detail})
-        except Exception as exc:
-            db.rollback(); log.exception("Document processing failed for %s", file.filename)
-            errors.append({"filename": file.filename, "error": str(exc)})
-    return {"processed": len([x for x in results if not x.get("duplicate")]), "duplicates": len([x for x in results if x.get("duplicate")]), "documents": results, "errors": errors}
+    def process_batch() -> dict:
+        results, errors = [], []
+        for file in files:
+            try: results.append(_save_upload(file, db))
+            except HTTPException as exc: errors.append({"filename": file.filename, "error": exc.detail})
+            except Exception as exc:
+                db.rollback(); log.exception("Document processing failed for %s", file.filename)
+                errors.append({"filename": file.filename, "error": str(exc)})
+        graph_synced = sync_workspace(db)
+        for result in results:
+            result["graph_synced"] = graph_synced
+        return {"processed": len([x for x in results if not x.get("duplicate")]), "duplicates": len([x for x in results if x.get("duplicate")]), "documents": results, "errors": errors}
+    return await run_in_threadpool(process_batch)
 
 @router.get("/documents")
 def list_documents(skip: int = 0, limit: int = 100, db: Session = Depends(get_db), user: User = Depends(current_user)):
@@ -135,8 +141,8 @@ def list_documents(skip: int = 0, limit: int = 100, db: Session = Depends(get_db
 def document_detail(document_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
     d = db.get(Document, document_id)
     if not d: raise HTTPException(404, "Document not found")
-    return {"id": d.id, "filename": d.filename, "title": d.title, "document_type": d.document_type, "status": d.status, "source_text": d.source_text, "page_count": d.page_count,
-        "clauses": [{"id": c.id, "reference": c.clause_ref, "heading": c.heading, "text": c.body, "page": c.page_number, "type": c.clause_type, "parent_clause_id": c.parent_clause_id} for c in d.clauses],
+    return {"id": d.id, "filename": d.filename, "title": d.title, "document_type": d.document_type, "status": d.status, "source_text": PAGE_MARKER_RE.sub("", d.source_text), "page_count": d.page_count,
+        "clauses": [{"id": c.id, "reference": c.clause_ref, "heading": c.heading, "text": PAGE_MARKER_RE.sub("", c.body), "page": c.page_number, "type": c.clause_type, "parent_clause_id": c.parent_clause_id} for c in d.clauses],
         "provisions": [{"id": o.id, "modality": o.modality, "actor": o.actor, "action": o.action, "recipient": o.recipient, "trigger": o.trigger_text, "condition": o.condition_text, "exception": o.exception_text, "deadline": o.deadline_text, "deadline_date": o.deadline_date, "source_text": o.source_text, "confidence": o.confidence, "review_required": o.review_required} for o in d.obligations]}
 
 @router.delete("/documents/{document_id}")
@@ -146,6 +152,7 @@ def delete_document(document_id: str, db: Session = Depends(get_db), user: User 
     path = d.file_path
     related_ids = [f"doc:{d.id}"] + [f"provision:{o.id}" for o in d.obligations] + [f"clause:{c.id}" for c in d.clauses]
     db.query(GraphEdge).filter((GraphEdge.source_id.in_(related_ids)) | (GraphEdge.target_id.in_(related_ids))).delete(synchronize_session=False)
+    delete_document_nodes(d.id, related_ids)
     for finding in db.query(Finding).all():
         if d.id in (finding.document_ids or []): db.delete(finding)
     db.delete(d); db.commit()
@@ -228,12 +235,16 @@ def _offline_answer(question: str, evidence: list[dict]) -> str:
 
 @router.post("/copilot/message")
 async def copilot(body: ChatBody, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    evidence, _ = retrieve(db, body.message, body.document_id)
+    evidence, _ = await run_in_threadpool(retrieve, db, body.message, body.document_id)
     answer = await _llm_answer(body.message, evidence) if evidence else None
     provider = "configured-llm" if answer else "local-evidence-engine"
     if not answer: answer = _offline_answer(body.message, evidence)
-    citations = [{"source_id": e["id"], "document_id": e.get("document_id"), "document": e["document"], "filename": e["filename"], "section": e["section"], "page": e.get("page"), "excerpt": e["excerpt"], "kind": e["kind"]} for e in evidence]
-    db.add(ChatMessage(role="user", content=body.message, citations=[])); db.add(ChatMessage(role="assistant", content=answer, citations=citations)); db.commit()
+    citations = [{"source_id": e["id"], "document_id": e.get("document_id"), "document": e["document"], "filename": e["filename"], "section": e["section"], "page": e.get("page"), "excerpt": PAGE_MARKER_RE.sub("", e["excerpt"]), "kind": e["kind"]} for e in evidence]
+    def persist_chat():
+        db.add(ChatMessage(role="user", content=body.message, citations=[]))
+        db.add(ChatMessage(role="assistant", content=answer, citations=citations))
+        db.commit()
+    await run_in_threadpool(persist_chat)
     return {"response": answer, "citations": citations, "provider": provider, "evidence_count": len(citations), "graph_context_used": any(e.get("kind") == "graph_relationship" for e in evidence), "limitations": [] if provider == "configured-llm" else ["Offline evidence synthesis is not unrestricted natural-language reasoning.", "Legal applicability and consequences require source verification and qualified review."]}
 
 @router.get("/copilot/history")
