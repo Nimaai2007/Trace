@@ -26,6 +26,7 @@ export default function Documents() {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [uploadError, setUploadError] = useState('')
   const [dragging, setDragging] = useState(false)
   const input = useRef<HTMLInputElement>(null)
   const searchParams = useSearchParams()
@@ -33,7 +34,6 @@ export default function Documents() {
 
   const loadDocuments = useCallback(async () => {
     setLoading(true)
-    setError('')
     try {
       setData(await api.documents())
     } catch (cause) {
@@ -99,18 +99,18 @@ export default function Documents() {
   async function upload() {
     if (!files.length) return
     setBusy(true)
-    setError('')
+    setUploadError('')
     setMessage('')
     try {
       const result = await api.upload(files)
       setMessage(`${result.processed} processed · ${result.duplicates} duplicates · ${result.errors.length} errors`)
-      if (result.errors.length) setError(result.errors.map(item => `${item.filename}: ${item.error}`).join(' | '))
+      if (result.errors.length) setUploadError(result.errors.map(item => `${item.filename}: ${item.error}`).join(' | '))
       setFiles([])
       if (input.current) input.current.value = ''
       await loadDocuments()
       if (filter === 'affected-contracts') await loadFindings()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Unable to upload documents')
+      setUploadError(cause instanceof Error ? cause.message : 'Unable to upload documents')
     } finally {
       setBusy(false)
     }
@@ -202,7 +202,8 @@ export default function Documents() {
       </section>
 
       {message && <div role="status" className="animate-rise rounded-[var(--radius-control)] bg-low-surface px-4 py-3 text-sm text-low">{message}</div>}
-      {error && <ErrorState message={error} onRetry={retry} />}
+      {uploadError && <ErrorState message={uploadError} onRetry={() => void upload()} />}
+      {!uploadError && error && <ErrorState message={error} onRetry={retry} />}
 
       <section className="space-y-4">
         <div className="flex flex-wrap items-end justify-between gap-3">

@@ -83,6 +83,23 @@ def graph_snapshot(db):
         edges.append({"source": edge.source_id, "target": edge.target_id, "label": edge.relation, "confidence": edge.confidence, "review_status": edge.review_status})
     return {"nodes": nodes, "edges": edges, "storage": "PostgreSQL graph mirror"}
 
+def delete_document_nodes(document_id: str, node_ids: list[str]) -> None:
+    d = driver()
+    if not d:
+        return
+    try:
+        with d.session(database=settings.NEO4J_DATABASE) as session:
+            for node_id in node_ids:
+                session.run("MATCH (n {id:$id}) DETACH DELETE n", id=node_id)
+            session.run(
+                "MATCH (e:Entity) "
+                "WHERE NOT (e)<-[:MENTIONS]-() "
+                "DELETE e"
+            )
+    except Exception as exc:
+        log.exception("Neo4j document deletion failed: %s", exc)
+
+
 def close_graph():
     global _driver
     if _driver:

@@ -1,7 +1,9 @@
 from contextlib import asynccontextmanager
 import logging
+import time
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.exc import OperationalError
 from app.core.config import settings
 from app.core.db import Base, engine, SessionLocal
 from app.core.models import User
@@ -14,7 +16,19 @@ log = logging.getLogger("trace")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
+    for attempt in range(3):
+        try:
+            Base.metadata.create_all(bind=engine)
+            break
+        except OperationalError as exc:
+            message = str(exc)
+            if "password authentication failed" in message.lower():
+                raise SystemExit(
+                    "Postgres password authentication failed. The volume was probably initialized with a different password. See README Troubleshooting."
+                )
+            if attempt == 2:
+                raise RuntimeError("Could not connect to Postgres after 3 attempts.") from exc
+            time.sleep(2)
     db = SessionLocal()
     try:
         existing = db.query(User).filter(User.email == settings.ADMIN_EMAIL.lower()).first()

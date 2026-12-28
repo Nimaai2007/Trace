@@ -55,7 +55,7 @@ def retrieve(db: Session, query: str, document_id: str | None = None) -> tuple[l
     if any(k in query_lower for k in ["incident", "notification", "notify", "breach"]): domain_pattern = r"\b(incident|notify|notification|breach)\b"
     elif any(k in query_lower for k in ["retention", "retain", "logs"]): domain_pattern = r"\b(retain|retention|logs?)\b"
     elif any(k in query_lower for k in ["availability", "uptime", "service level"]): domain_pattern = r"\b(availability|uptime|service level)\b"
-    is_deadline_query = any(k in query_lower for k in ["deadline", "deadlines", "time limit", "notification", "notify", "reporting window"])
+    is_deadline_query = any(k in query_lower for k in ["deadline", "deadlines", "time limit", "notification", "notify", "reporting window", "how long", "retention period", "period"])
     if is_deadline_query:
         deadline_records = all_deadline_records
         if any(k in query_lower for k in ["notification", "notify", "incident", "breach"]):
@@ -137,6 +137,13 @@ def retrieve(db: Session, query: str, document_id: str | None = None) -> tuple[l
             "section": edge.relation, "page": None, "excerpt": f"{source_label} —[{edge.relation}]→ {target_label}",
             "kind": "graph_relationship", "provenance": edge.provenance, "confidence": edge.confidence,
             "review_status": edge.review_status, "score": 0.08})
+    findings = [r for r in ranked if r.get("kind") == "finding"]
+    graph_edges = [r for r in ranked if r.get("kind") == "graph_relationship"]
+    regular = [r for r in ranked if r.get("kind") not in {"finding", "graph_relationship"}]
+    if any(k in query_lower for k in ["how long", "period", "retention"]) and regular:
+        regular.sort(key=lambda r: 1 if r.get("deadline") else 0, reverse=True)
+    reserved = findings[:4] + graph_edges[:8]
+    ranked = reserved + regular
     return ranked[:30], [r for r in ranked if r.get("kind") == "graph_relationship"]
 
 def _tokens(s: str) -> set[str]:
@@ -183,8 +190,24 @@ def cross_document_analysis(db: Session, current_doc: Document):
                     {"document_id": old_doc.id, "document": old_doc.title, "text": old.source_text, "deadline": old_value},
                 ]
                 title = f"Potential {mismatch_kind} inconsistency: {new_value} vs {old_value}"
-                exists = next((f for f in db.query(Finding).filter(Finding.title == title).all() if current_doc.id in (f.document_ids or [])), None)
+                exists = next((
+                    f for f in db.query(Finding).filter(Finding.title == title).all()
+                    if current_doc.id in (f.document_ids or [])
+                ), None)
                 if not exists:
+                    exists = next((
+                        f for f in db.new
+                        if isinstance(f, Finding) and f.title == title
+                    ), None)
+                if exists:
+                    for document_id in (current_doc.id, old_doc.id):
+                        if document_id not in (exists.document_ids or []):
+                            exists.document_ids = list(exists.document_ids or []) + [document_id]
+                    for item in evidence:
+                        if item not in (exists.evidence or []):
+                            exists.evidence = list(exists.evidence or []) + [item]
+                    exists.confidence = max(exists.confidence or 0, round(overlap, 2))
+                else:
                     db.add(Finding(finding_type="POTENTIAL_INCONSISTENCY", severity="REVIEW", title=title,
                         description="Related provisions contain different time limits or numeric commitments. This is a candidate for human review; party roles, scope, trigger definitions, precedence and exceptions have not been resolved.",
                         document_ids=[current_doc.id, old_doc.id], evidence=evidence, confidence=round(overlap, 2)))

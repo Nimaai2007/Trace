@@ -3,6 +3,7 @@ from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_SECRET_KEY = "CHANGE_ME_TO_A_LONG_RANDOM_SECRET_BEFORE_DEPLOYMENT"
+COMPOSE_SECRET_KEY = "replace-this-secret-with-a-long-random-value-before-deployment"
 DEFAULT_ADMIN_PASSWORD = "ChangeThisPassword123!"
 DEFAULT_ALLOWED_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000"
 
@@ -41,12 +42,13 @@ class Settings(BaseSettings):
         return url
 
     @model_validator(mode="after")
-    def validate_render_secrets(self) -> "Settings":
-        if os.environ.get("RENDER"):
-            if not self.SECRET_KEY.strip() or self.SECRET_KEY == DEFAULT_SECRET_KEY:
-                raise ValueError("SECRET_KEY must be set to a non-default value when running on Render")
+    def validate_production_secrets(self) -> "Settings":
+        production = self.APP_ENV.strip().lower() == "production" or bool(os.environ.get("RENDER"))
+        if production:
+            if not self.SECRET_KEY.strip() or self.SECRET_KEY in {DEFAULT_SECRET_KEY, COMPOSE_SECRET_KEY}:
+                raise ValueError("SECRET_KEY must be set to a non-default value in production")
             if not self.ADMIN_PASSWORD.strip() or self.ADMIN_PASSWORD == DEFAULT_ADMIN_PASSWORD:
-                raise ValueError("ADMIN_PASSWORD must be set to a non-default value when running on Render")
+                raise ValueError("ADMIN_PASSWORD must be set to a non-default value in production")
         return self
 
     @property

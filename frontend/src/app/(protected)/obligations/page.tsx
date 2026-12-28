@@ -97,6 +97,11 @@ export default function Obligations() {
       render: item => (
         <div className="whitespace-nowrap">
           <div className="font-semibold">{dueLabel(item, today)}</div>
+          {!item.deadline_date && (
+            <span className="mt-1.5 inline-block rounded-full bg-medium-surface px-2.5 py-0.5 text-xs font-semibold text-medium">
+              Relative deadline
+            </span>
+          )}
           {item.deadline_date && (
             <span className={`mt-1.5 inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${bucketTone[getDeadlineBucket(item.deadline_date, today)].pill}`}>
               {relativeDue(item.deadline_date, today)}
@@ -117,6 +122,9 @@ export default function Obligations() {
   return (
     <div className="stagger space-y-6">
       <PageHeader title="Obligations" description="Source-stated deadlines from the indexed documents." />
+      <p className="text-sm text-secondary">
+        The three counters count calendar deadlines only. Relative items such as “within 30 days” are labeled below and are not assigned a calendar date.
+      </p>
       <section aria-label="Deadline counters" className="grid gap-4 sm:grid-cols-3">
         <StatCard tone="critical" selected={dueFilter === 'overdue'} label="Overdue" value={data ? overdueCount : '—'} href="/obligations?due=overdue" icon={<CalendarClock size={20} aria-hidden="true" />} />
         <StatCard selected={dueFilter === 'week'} label="Due this week" value={data ? dueThisWeekCount : '—'} href="/obligations?due=week" icon={<CalendarDays size={20} aria-hidden="true" />} />

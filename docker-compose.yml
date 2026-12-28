@@ -26,8 +26,8 @@ services:
       NEO4J_server_memory_heap_max__size: 768m
       NEO4J_server_default__listen__address: 0.0.0.0
     ports:
-      - "7474:7474"
-      - "7687:7687"
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
     volumes:
       - trace-v2-neo4j:/data
     healthcheck:
@@ -41,7 +41,7 @@ services:
     container_name: trace-v2-backend
     restart: unless-stopped
     environment:
-      APP_ENV: ${APP_ENV:-production}
+      APP_ENV: ${APP_ENV:-development}
       DATABASE_URL: postgresql+psycopg://trace:${POSTGRES_PASSWORD:-trace_local_password}@postgres:5432/trace
       SECRET_KEY: ${SECRET_KEY:-replace-this-secret-with-a-long-random-value-before-deployment}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@trace.com}
@@ -62,12 +62,12 @@ services:
     volumes:
       - trace-v2-uploads:/data/uploads
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
       neo4j:
-        condition: service_healthy
+        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 10s
