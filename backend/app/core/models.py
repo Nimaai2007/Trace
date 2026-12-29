@@ -116,9 +116,37 @@ class GraphEdge(Base):
 class ChatMessage(Base):
     __tablename__ = "trace_chat_messages"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    session_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("trace_chat_sessions.id", ondelete="CASCADE"), nullable=True, index=True)
+    user_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("trace_users.id", ondelete="CASCADE"), nullable=True, index=True)
     role: Mapped[str] = mapped_column(String(20))
     content: Mapped[str] = mapped_column(Text)
     citations: Mapped[list] = mapped_column(JSON, default=list)
+    intent: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    responder: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    variant_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    fallback_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow_naive)
+
+class ChatSession(Base):
+    __tablename__ = "trace_chat_sessions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("trace_users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(255), default="New chat")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow_naive)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow_naive)
+
+class ResponseCache(Base):
+    __tablename__ = "trace_response_cache"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    prompt: Mapped[str] = mapped_column(Text)
+    document_id: Mapped[str] = mapped_column(String(36), default="*")
+    corpus_version: Mapped[str] = mapped_column(String(64))
+    model: Mapped[str] = mapped_column(String(100))
+    answer: Mapped[str] = mapped_column(Text)
+    citations: Mapped[list] = mapped_column(JSON, default=list)
+    hit_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow_naive)
+    last_hit_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 Index("ix_trace_chunks_document_ordinal", Chunk.document_id, Chunk.ordinal)

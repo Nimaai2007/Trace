@@ -20,6 +20,12 @@ services:
         sync: false
       - key: ALLOWED_ORIGINS
         value: https://trace-two-pi.vercel.app
+      - key: LLM_BASE_URL
+        value: https://generativelanguage.googleapis.com/v1beta/openai/
+      - key: LLM_MODEL
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
 
 databases:
   - name: trace-db

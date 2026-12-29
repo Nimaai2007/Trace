@@ -23,8 +23,8 @@ class Settings(BaseSettings):
     NEO4J_PASSWORD: str = "trace_graph_password"
     NEO4J_DATABASE: str = "neo4j"
     LLM_API_KEY: str = ""
-    LLM_BASE_URL: str = "https://api.openai.com/v1"
-    LLM_MODEL: str = "gpt-4o-mini"
+    LLM_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    LLM_MODEL: str = "gemini-3.8-flash"
     LLM_TIMEOUT_SECONDS: int = 45
     APP_ENV: str = "development"
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")

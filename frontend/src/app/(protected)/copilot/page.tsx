@@ -2,10 +2,10 @@
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { ArrowUp, FileText } from 'lucide-react'
+import { ArrowUp, FileText, Plus, X } from 'lucide-react'
 import { TraceMark } from '@/components/ui/brand'
 import { trackPointer } from '@/components/ui/motion'
-import { api, type CopilotCitation, type CopilotMessage } from '@/lib/api'
+import { api, type CopilotCitation, type CopilotMessage, type CopilotSession } from '@/lib/api'
 import { ErrorState, PageHeader, Skeleton } from '@/components/ui/shared'
 
 const suggestedPrompts = [
@@ -45,6 +45,8 @@ function SafeMarkdown({ text }: { text: string }) {
 
 export default function Copilot() {
   const [messages, setMessages] = useState<CopilotMessage[]>([])
+  const [sessions, setSessions] = useState<CopilotSession[]>([])
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [historyLoading, setHistoryLoading] = useState(true)
@@ -54,13 +56,14 @@ export default function Copilot() {
   const [visibleSources, setVisibleSources] = useState<Record<string, number>>({})
   const bottom = useRef<HTMLDivElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
+  const activeSessionRef = useRef<string | null>(null)
   const router = useRouter()
 
-  const loadHistory = useCallback(async () => {
+  const loadSession = useCallback(async (sessionId: string) => {
     setHistoryLoading(true)
     setError('')
     try {
-      setMessages((await api.history()).items)
+      setMessages((await api.chatMessages(sessionId)).items)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Unable to load conversation history')
     } finally {
@@ -68,7 +71,28 @@ export default function Copilot() {
     }
   }, [])
 
-  useEffect(() => { void loadHistory() }, [loadHistory])
+  useEffect(() => {
+    void (async () => {
+      try {
+        const result = await api.chatSessions()
+        setSessions(result.items)
+        const saved = localStorage.getItem('trace_active_chat')
+        const active = result.items.find(session => session.id === saved)?.id
+          ?? result.items[0]?.id
+          ?? null
+        setActiveSessionId(active)
+        activeSessionRef.current = active
+        if (active) {
+          await loadSession(active)
+        } else {
+          setHistoryLoading(false)
+        }
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : 'Unable to load chats')
+        setHistoryLoading(false)
+      }
+    })()
+  }, [loadSession])
   useEffect(() => {
     if (messages.length) bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages, busy])
@@ -76,24 +100,105 @@ export default function Copilot() {
   async function sendMessage(message: string) {
     const question = message.trim()
     if (!question || busy) return
+    let targetSessionId = activeSessionId
+    try {
+      if (!targetSessionId) {
+        const created = await api.createChatSession(question.slice(0, 80))
+        targetSessionId = created.id
+        setSessions(current => [created, ...current])
+        setActiveSessionId(created.id)
+        activeSessionRef.current = created.id
+        localStorage.setItem('trace_active_chat', created.id)
+        setMessages([])
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to create chat')
+      return
+    }
+    const requestSessionId = targetSessionId
     setError('')
     setMessages(current => [...current, { id: createMessageId(), role: 'user', content: question, citations: [], created_at: new Date().toISOString() }])
     setBusy(true)
     try {
-      const response = await api.ask(question)
-      setMessages(current => [...current, {
-        id: createMessageId(),
-        role: 'assistant',
-        content: response.response,
-        citations: response.citations,
-        created_at: new Date().toISOString(),
-      }])
+      const response = await api.ask(question, requestSessionId)
+      if (activeSessionRef.current === requestSessionId) {
+        setMessages(current => [...current, {
+          id: response.message_id,
+          role: 'assistant',
+          content: response.response,
+          citations: response.citations,
+          created_at: new Date().toISOString(),
+          responder: response.responder,
+        }])
+      }
+      setSessions(current => current.map(session => session.id === requestSessionId
+        ? { ...session, title: session.title === 'New chat' ? question.slice(0, 80) : session.title, updated_at: new Date().toISOString() }
+        : session))
       setValue('')
     } catch (cause) {
       setValue(question)
       setError(cause instanceof Error ? cause.message : 'Unable to send message')
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function newChat() {
+    try {
+      const created = await api.createChatSession('New chat')
+      setSessions(current => [created, ...current])
+      setActiveSessionId(created.id)
+      activeSessionRef.current = created.id
+      localStorage.setItem('trace_active_chat', created.id)
+      setMessages([])
+      setValue('')
+      setError('')
+      composer.current?.focus()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to create chat')
+    }
+  }
+
+  async function switchChat(sessionId: string) {
+    setActiveSessionId(sessionId)
+    activeSessionRef.current = sessionId
+    localStorage.setItem('trace_active_chat', sessionId)
+    setBusy(false)
+    await loadSession(sessionId)
+  }
+
+  async function deleteChat(sessionId: string) {
+    const session = sessions.find(item => item.id === sessionId)
+    if (session && messages.length > 0 && !window.confirm(`Delete "${session.title}"?`)) return
+    try {
+      await api.deleteChatSession(sessionId)
+      const remaining = sessions.filter(item => item.id !== sessionId)
+      setSessions(remaining)
+      if (activeSessionId === sessionId) {
+        const next = remaining[0]?.id ?? null
+        setActiveSessionId(next)
+        activeSessionRef.current = next
+        if (next) {
+          localStorage.setItem('trace_active_chat', next)
+          await loadSession(next)
+        } else {
+          localStorage.removeItem('trace_active_chat')
+          setMessages([])
+        }
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to delete chat')
+    }
+  }
+
+  async function clearChat() {
+    if (!activeSessionId) return
+    if (!window.confirm('Clear all messages in this chat?')) return
+    try {
+      await api.clearChatSession(activeSessionId)
+      setMessages([])
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to clear chat')
     }
   }
 
@@ -153,7 +258,25 @@ export default function Copilot() {
       <PageHeader title="Copilot" description="Ask questions about the documents indexed in this workspace." />
 
       <div className="mt-8 flex flex-1 flex-col">
-        {historyLoading ? <Skeleton rows={3} /> : error && messages.length === 0 ? <ErrorState message={error} onRetry={() => void loadHistory()} /> : (
+        <div className="mb-4 flex min-w-0 items-center gap-2 overflow-x-auto pb-1">
+          <button type="button" className="btn btn-primary shrink-0" onClick={() => void newChat()}>
+            <Plus size={16} aria-hidden="true" /> New chat
+          </button>
+          {sessions.map(session => (
+            <div key={session.id} className={`flex shrink-0 items-center rounded-[var(--radius-control)] border ${activeSessionId === session.id ? 'border-ink bg-sand' : 'border-control bg-paper'}`}>
+              <button type="button" className="max-w-44 truncate px-3 py-2 text-sm" onClick={() => void switchChat(session.id)}>
+                {session.title}
+              </button>
+              <button type="button" className="p-2 text-secondary hover:text-critical" aria-label={`Delete ${session.title}`} onClick={() => void deleteChat(session.id)}>
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
+          ))}
+          {activeSessionId && messages.length > 0 && (
+            <button type="button" className="btn btn-ghost shrink-0" onClick={() => void clearChat()}>Clear chat</button>
+          )}
+        </div>
+        {historyLoading ? <Skeleton rows={3} /> : error && messages.length === 0 ? <ErrorState message={error} onRetry={() => activeSessionId ? void loadSession(activeSessionId) : void newChat()} /> : (
           <div className="flex flex-1 flex-col gap-6 pb-6">
             {!messages.length && (
               <div className="stagger my-auto flex flex-col items-center gap-3 py-6 text-center">
@@ -191,6 +314,17 @@ export default function Copilot() {
                   <div className="panel rounded-tl-md px-5 py-4">
                     <SafeMarkdown text={message.content} />
                   </div>
+                  {message.responder && (
+                    <p className="mt-2 text-xs text-secondary">
+                      Response by: {message.responder.type === 'cache'
+                        ? `Cache, first answered by ${message.responder.model || 'the model'}`
+                        : message.responder.type === 'offline'
+                          ? `Offline evidence engine${message.responder.reason ? ` — ${message.responder.reason}` : ''}`
+                          : message.responder.type === 'model'
+                            ? message.responder.model || 'Model'
+                            : message.responder.label}
+                    </p>
+                  )}
                   {message.citations.length > 0 && (
                     <div className="mt-4">
                       <h3 className="mb-2 text-sm font-semibold text-secondary">Sources</h3>

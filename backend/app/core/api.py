@@ -10,11 +10,12 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, desc
 from app.core.config import settings
 from app.core.db import get_db
-from app.core.models import User, Document, Clause, Chunk, Obligation, Finding, ChatMessage, GraphEdge
+from app.core.models import User, Document, Clause, Chunk, Obligation, Finding, ChatMessage, ChatSession, GraphEdge
 from app.core.security import verify_password, issue_token, current_user
 from app.core.document_engine import extract_document, classify_document, segment_document, make_chunks, extract_provisions, extract_entities, sha256
 from app.core.analysis import retrieve, cross_document_analysis
 from app.core.graph import sync_workspace, graph_snapshot, delete_document_nodes
+from app.core.chat.service import process_message
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -24,7 +25,8 @@ class LoginBody(BaseModel):
     email: str
     password: str
 class ChatBody(BaseModel):
-    message: str = Field(min_length=2, max_length=6000)
+    message: str = Field(min_length=1, max_length=6000)
+    session_id: str | None = None
     document_id: str | None = None
 
 @router.post("/auth/login")
@@ -109,7 +111,7 @@ def _save_upload(file: UploadFile, db: Session) -> dict:
         try: target_path.unlink(missing_ok=True)
         except OSError: pass
         raise
-    return {"id": doc.id, "filename": doc.filename, "title": doc.title, "document_type": doc.document_type, "status": doc.status, "pages": pages, "clauses": len(clause_rows), "chunks": len(chunks), "provisions": len(provisions), "entities": len(entities), "graph_synced": graph_synced, "duplicate": False}
+    return {"id": doc.id, "filename": doc.filename, "title": doc.title, "document_type": doc.document_type, "status": doc.status, "pages": pages, "clauses": len(clause_rows), "chunks": len(chunks), "provisions": len(provisions), "entities": len(entities), "duplicate": False}
 
 @router.post("/documents/upload")
 async def upload_documents(files: list[UploadFile] = File(...), db: Session = Depends(get_db), user: User = Depends(current_user)):
@@ -235,23 +237,68 @@ def _offline_answer(question: str, evidence: list[dict]) -> str:
 
 @router.post("/copilot/message")
 async def copilot(body: ChatBody, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    evidence, _ = await run_in_threadpool(retrieve, db, body.message, body.document_id)
-    answer = await _llm_answer(body.message, evidence) if evidence else None
-    provider = "configured-llm" if answer else "local-evidence-engine"
-    if not answer: answer = _offline_answer(body.message, evidence)
-    citations = [{"source_id": e["id"], "document_id": e.get("document_id"), "document": e["document"], "filename": e["filename"], "section": e["section"], "page": e.get("page"), "excerpt": PAGE_MARKER_RE.sub("", e["excerpt"]), "kind": e["kind"]} for e in evidence]
-    def persist_chat():
-        db.add(ChatMessage(role="user", content=body.message, citations=[]))
-        db.add(ChatMessage(role="assistant", content=answer, citations=citations))
-        db.commit()
-    await run_in_threadpool(persist_chat)
-    return {"response": answer, "citations": citations, "provider": provider, "evidence_count": len(citations), "graph_context_used": any(e.get("kind") == "graph_relationship" for e in evidence), "limitations": [] if provider == "configured-llm" else ["Offline evidence synthesis is not unrestricted natural-language reasoning.", "Legal applicability and consequences require source verification and qualified review."]}
+    try:
+        return await run_in_threadpool(
+            lambda: __import__("asyncio").run(process_message(db, user.id, body.message, body.session_id, body.document_id))
+        )
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
 
-@router.get("/copilot/history")
-def chat_history(limit: int = 50, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    safe_limit = max(1, min(limit, 100))
-    rows = db.query(ChatMessage).order_by(ChatMessage.created_at.desc()).limit(safe_limit).all()
-    return {"items": [{"id": m.id, "role": m.role, "content": m.content, "citations": m.citations, "created_at": m.created_at.isoformat()} for m in reversed(rows)]}
+@router.get("/copilot/sessions")
+def copilot_sessions(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    rows = db.query(ChatSession).filter(ChatSession.user_id == user.id).order_by(desc(ChatSession.updated_at)).all()
+    return {"items": [{"id": row.id, "title": row.title, "created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat()} for row in rows]}
+
+class CreateSessionBody(BaseModel):
+    title: str = Field(default="New chat", max_length=255)
+
+@router.post("/copilot/sessions")
+def create_copilot_session(body: CreateSessionBody, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    row = ChatSession(user_id=user.id, title=body.title.strip() or "New chat")
+    db.add(row); db.commit()
+    return {"id": row.id, "title": row.title, "created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat()}
+
+@router.get("/copilot/sessions/{session_id}/messages")
+def copilot_session_messages(session_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    session = db.query(ChatSession).filter(ChatSession.id == session_id, ChatSession.user_id == user.id).first()
+    if not session:
+        raise HTTPException(404, "Chat not found")
+    rows = db.query(ChatMessage).filter(ChatMessage.session_id == session.id).order_by(ChatMessage.created_at.asc()).all()
+    items = []
+    for row in rows:
+        responder = None
+        if row.responder:
+            label = {
+                "quick": "Quick reply",
+                "scope": "Scope filter",
+                "model": row.model or "Model",
+                "cache": "Cache",
+                "offline": "Offline evidence engine",
+            }.get(row.responder, row.responder)
+            responder = {"type": row.responder, "label": label, "model": row.model, "reason": row.fallback_reason}
+        items.append({"id": row.id, "role": row.role, "content": row.content, "citations": row.citations,
+            "created_at": row.created_at.isoformat(), "intent": row.intent, "responder": responder,
+            "model": row.model, "variant_id": row.variant_id, "fallback_reason": row.fallback_reason})
+    return {"items": items}
+
+@router.delete("/copilot/sessions/{session_id}")
+def delete_copilot_session(session_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    session = db.query(ChatSession).filter(ChatSession.id == session_id, ChatSession.user_id == user.id).first()
+    if not session:
+        raise HTTPException(404, "Chat not found")
+    db.query(ChatMessage).filter(ChatMessage.session_id == session.id).delete(synchronize_session=False)
+    db.delete(session); db.commit()
+    return {"deleted": True, "id": session_id}
+
+@router.delete("/copilot/sessions/{session_id}/messages")
+def clear_copilot_session(session_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    session = db.query(ChatSession).filter(ChatSession.id == session_id, ChatSession.user_id == user.id).first()
+    if not session:
+        raise HTTPException(404, "Chat not found")
+    db.query(ChatMessage).filter(ChatMessage.session_id == session.id).delete(synchronize_session=False)
+    session.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.commit()
+    return {"cleared": True, "id": session_id}
 
 @router.get("/health")
 def health(): return {"status": "ok", "service": "TRACE API"}

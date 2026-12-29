@@ -116,6 +116,9 @@ def segment_document(text: str) -> list[dict[str, Any]]:
         m = heading_re.match(stripped)
         markdown_heading = re.match(r"^#{1,6}\s+(.+)$", stripped)
         markdown_number = re.match(r"^#{1,6}\s+(\d+(?:\.\d+){0,5}[.)]?)\s+(.+)$", stripped)
+        wrapped_number = re.match(r"^(\d+)\s+(hours?|days?|weeks?|months?|minutes?|seconds?)\b", stripped, re.I)
+        if m and wrapped_number:
+            m = None
         is_heading = bool(m or markdown_heading)
         if is_heading:
             if current and (current["body"].strip() or current.get("heading")):
@@ -185,6 +188,18 @@ def _deadline(sentence: str) -> tuple[str | None, int | None, str | None]:
         return number_words.get(token, 0)
 
     number = r"(?:\d+|(?:[a-z]+(?:[- ][a-z]+)?))"
+    wrapped = re.search(
+        r"\bwithin\s+(?:([a-z][a-z-]*(?:\s+[a-z][a-z-]*)?)\s*)?\((\d+)\)\s*(business\s+|working\s+|calendar\s+)?(hours?|days?|weeks?|months?)\b",
+        sentence,
+        re.I,
+    )
+    if wrapped:
+        word = wrapped.group(1)
+        digit = wrapped.group(2)
+        unit = wrapped.group(4).lower().rstrip("s")
+        value = number_value(digit) if digit else number_value(word or "")
+        if value:
+            return wrapped.group(0).strip(), value, "hour" if unit == "hr" else unit
     patterns = [
         rf"\bwithin\s+\(?({number})\)?\s*(?:business|working|calendar)?\s*(hours?|hrs?|days?|weeks?|months?)\b",
         rf"\b(?:no later than|at least|not less than)\s+\(?({number})\)?\s*(?:business|working|calendar)?\s*(hours?|hrs?|days?|weeks?|months?)\b",

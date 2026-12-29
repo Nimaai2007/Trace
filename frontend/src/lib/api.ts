@@ -191,6 +191,17 @@ export interface CopilotMessage {
   content: string
   citations: CopilotCitation[]
   created_at: string
+  responder?: CopilotResponder | null
+  intent?: string | null
+  model?: string | null
+  fallback_reason?: string | null
+}
+
+export interface CopilotResponder {
+  type: 'quick' | 'scope' | 'model' | 'cache' | 'offline'
+  label: string
+  model?: string | null
+  reason?: string | null
 }
 
 export interface CopilotHistoryResponse {
@@ -204,6 +215,20 @@ export interface CopilotResponse {
   evidence_count: number
   graph_context_used: boolean
   limitations: string[]
+  session_id: string
+  message_id: string
+  responder: CopilotResponder
+}
+
+export interface CopilotSession {
+  id: string
+  title: string
+  created_at: string
+  updated_at: string
+}
+
+export interface CopilotSessionsResponse {
+  items: CopilotSession[]
 }
 
 export class ApiError extends Error {
@@ -274,7 +299,11 @@ export const api = {
   deadlines: () => request<DeadlinesResponse>('/deadlines'),
   updateFinding: (id: string, status: string) => request<{ id: string; status: string }>(`/findings/${id}?status=${encodeURIComponent(status)}`, { method: 'PATCH' }),
   graph: () => request<GraphResponse>('/graph'),
-  ask: (message: string, document_id?: string) => request<CopilotResponse>('/copilot/message', { method: 'POST', body: JSON.stringify({ message, document_id }) }),
-  history: () => request<CopilotHistoryResponse>('/copilot/history'),
+  ask: (message: string, session_id?: string, document_id?: string) => request<CopilotResponse>('/copilot/message', { method: 'POST', body: JSON.stringify({ message, session_id, document_id }) }),
+  chatSessions: () => request<CopilotSessionsResponse>('/copilot/sessions'),
+  createChatSession: (title = 'New chat') => request<CopilotSession>('/copilot/sessions', { method: 'POST', body: JSON.stringify({ title }) }),
+  chatMessages: (sessionId: string) => request<CopilotHistoryResponse>(`/copilot/sessions/${sessionId}/messages`),
+  deleteChatSession: (sessionId: string) => request<{ deleted: boolean; id: string }>(`/copilot/sessions/${sessionId}`, { method: 'DELETE' }),
+  clearChatSession: (sessionId: string) => request<{ cleared: boolean; id: string }>(`/copilot/sessions/${sessionId}/messages`, { method: 'DELETE' }),
   status: () => request<{ database: string; graph: string; llm: string; external_ai_enabled: boolean }>('/system/status'),
 }

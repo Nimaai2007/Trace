@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import OperationalError
 from app.core.config import settings
 from app.core.db import Base, engine, SessionLocal
-from app.core.models import User
+from app.core.models import User, ChatSession, ChatMessage
 from app.core.security import hash_password
 from app.core.api import router
 from app.core.graph import close_graph
@@ -38,6 +38,41 @@ async def lifespan(app: FastAPI):
             db.add(User(email=settings.ADMIN_EMAIL.lower(), full_name=settings.ADMIN_NAME, password_hash=hash_password(settings.ADMIN_PASSWORD), role="ADMIN", active=True))
             db.commit()
             log.info("Initial local administrator account created")
+            existing = db.query(User).filter(User.email == settings.ADMIN_EMAIL.lower()).first()
+
+        # Idempotent schema bridge for installations created before chat tables/columns existed.
+        from sqlalchemy import inspect, text
+        inspector = inspect(engine)
+        if "trace_chat_messages" in inspector.get_table_names():
+            columns = {column["name"] for column in inspector.get_columns("trace_chat_messages")}
+            with engine.begin() as connection:
+                for name, definition in {
+                    "session_id": "VARCHAR(36)",
+                    "user_id": "VARCHAR(36)",
+                    "intent": "VARCHAR(40)",
+                    "responder": "VARCHAR(40)",
+                    "model": "VARCHAR(100)",
+                    "variant_id": "VARCHAR(100)",
+                    "fallback_reason": "TEXT",
+                }.items():
+                    if name not in columns:
+                        connection.execute(text(f"ALTER TABLE trace_chat_messages ADD COLUMN {name} {definition}"))
+
+        if existing:
+            legacy = db.query(ChatMessage).filter(ChatMessage.session_id.is_(None)).all()
+            if legacy:
+                earlier = db.query(ChatSession).filter(
+                    ChatSession.user_id == existing.id,
+                    ChatSession.title == "Earlier chat",
+                ).first()
+                if not earlier:
+                    earlier = ChatSession(user_id=existing.id, title="Earlier chat")
+                    db.add(earlier)
+                    db.flush()
+                for message in legacy:
+                    message.session_id = earlier.id
+                    message.user_id = existing.id
+                db.commit()
     finally:
         db.close()
     yield
