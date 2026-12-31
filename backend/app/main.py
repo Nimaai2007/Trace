@@ -7,7 +7,7 @@ from sqlalchemy.exc import OperationalError
 from app.core.config import settings
 from app.core.db import Base, engine, SessionLocal
 from app.core.models import User, ChatSession, ChatMessage
-from app.core.security import hash_password
+from app.core.security import hash_password, verify_password
 from app.core.api import router
 from app.core.graph import close_graph
 
@@ -39,6 +39,12 @@ async def lifespan(app: FastAPI):
             db.commit()
             log.info("Initial local administrator account created")
             existing = db.query(User).filter(User.email == settings.ADMIN_EMAIL.lower()).first()
+        if existing and not verify_password(settings.ADMIN_PASSWORD, existing.password_hash):
+            if len(settings.ADMIN_PASSWORD) < 12:
+                raise RuntimeError("ADMIN_PASSWORD must contain at least 12 characters")
+            existing.password_hash = hash_password(settings.ADMIN_PASSWORD)
+            db.commit()
+            log.info("Local administrator password updated from environment configuration")
 
         # Idempotent schema bridge for installations created before chat tables/columns existed.
         from sqlalchemy import inspect, text

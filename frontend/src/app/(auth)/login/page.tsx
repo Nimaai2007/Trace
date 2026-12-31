@@ -27,7 +27,7 @@ function ThreadArt() {
 }
 
 export default function LoginPage() {
-  const [email, setEmail] = useState(''); const [password, setPassword] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
+  const [email, setEmail] = useState(process.env.NEXT_PUBLIC_DEMO_EMAIL ?? ''); const [password, setPassword] = useState(process.env.NEXT_PUBLIC_DEMO_PASSWORD ?? ''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
   const { login } = useAuth(); const router = useRouter()
   async function submit(e: FormEvent) {
     e.preventDefault()
